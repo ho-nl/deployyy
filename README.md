@@ -328,7 +328,9 @@ The spans of a request:
   productDetail` with `graphql.operation.name`, `graphql.operation.type` and
   an event `graphql.error` for each error of the response;
 - each call of Guzzle or of a PSR-18 client;
-- with Laravel, the route, each query, each queue job and each command;
+- with Laravel, each query, each Eloquent call, each queue job and each
+  command, and each Redis command of `Illuminate\Redis\Connections\Connection`
+  ([`otel-laravel.php`](recipes/laravel/platform/otel-laravel.php), at most 300);
 - with Magento ([`otel-magento.php`](recipes/magento/platform/otel-magento.php)):
   each SQL statement (at most 500), each Redis command of `Credis_Client`
   (at most 300), each OpenSearch call (at most 50), each GraphQL resolver (at

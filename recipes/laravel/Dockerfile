@@ -66,6 +66,14 @@ RUN --mount=type=secret,id=build-env,required=false,mode=0444 \
       && rm -rf node_modules; \
     fi
 
+# OpenTelemetry for PHP-FPM (README, "Traces"): the bundle of .platform/otel for PHP
+# 8.2 and later. An application that requires open-telemetry/sdk itself gets none.
+COPY --chown=docker:docker .platform/otel /tmp/otel
+RUN if php -r 'exit(PHP_VERSION_ID >= 80200 ? 0 : 1);' \
+      && ! grep -q '"name": "open-telemetry/sdk"' composer.lock 2>/dev/null; then \
+      composer install -d /tmp/otel --no-interaction --no-dev --prefer-dist --optimize-autoloader; \
+    else rm -rf /tmp/otel && mkdir /tmp/otel; fi
+
 FROM thecodingmachine/php:${PHP_VERSION}-v5-fpm AS php-fpm
 ARG PHP_VERSION
 # The PHP version of the role `app`, read by the operator (docs/MANUAL-BUILDS.md).
@@ -76,6 +84,11 @@ ENV PHP_EXTENSION_GD=1 PHP_EXTENSION_INTL=1 PHP_EXTENSION_BCMATH=1 \
     PHP_EXTENSION_OPCACHE=1 PHP_INI_OPCACHE__ENABLE=1 \
     PHP_INI_MEMORY_LIMIT=512M PHP_INI_DATE__TIMEZONE=Europe/Amsterdam \
     TEMPLATE_PHP_INI=production
+# The settings of the OpenTelemetry SDK. OTEL_EXPORTER_OTLP_ENDPOINT, a value of the
+# recipe, starts the traces of PHP-FPM (.platform/otel/bootstrap.php).
+ENV PHP_EXTENSION_OPENTELEMETRY=1 OTEL_PHP_AUTOLOAD_ENABLED=true OTEL_SERVICE_NAME=laravel \
+    OTEL_PHP_PSR3_MODE=inject OTEL_METRICS_EXPORTER=none OTEL_LOGS_EXPORTER=none \
+    OTEL_EXPORTER_OTLP_TIMEOUT=1000
 # `php artisan migrate` loads a schema dump (database/schema/) with the client
 # of the database: `mysql`, `mariadb` or `psql`.
 USER root
@@ -123,6 +136,13 @@ RUN --mount=type=secret,id=build-env,required=false,mode=0444 \
     if [ -f /run/secrets/build-env ]; then set -a; \
       eval "$(sed -nE "\#^[A-Za-z_][A-Za-z0-9_]*=('[^']*'|[A-Za-z0-9_@%+=:,./-]*)\$#p" /run/secrets/build-env)"; set +a; fi; \
     php artisan storage:link --force
+USER root
+COPY --from=builder /tmp/otel /usr/local/lib/deployyy/otel
+RUN printf '%s\n' '<?php' 'if (is_file(__DIR__ . "/otel/bootstrap.php")) { require __DIR__ . "/otel/bootstrap.php"; }' \
+      > /usr/local/lib/deployyy/prepend.php \
+    && chmod -R a+rX /usr/local/lib/deployyy
+ENV PHP_INI_AUTO_PREPEND_FILE=/usr/local/lib/deployyy/prepend.php
+USER docker
 ENTRYPOINT ["/usr/local/bin/deployyy-php-env", "/usr/local/bin/docker-entrypoint.sh"]
 CMD ["php-fpm"]
 

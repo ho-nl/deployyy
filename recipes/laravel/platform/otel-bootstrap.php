@@ -31,12 +31,29 @@ use OpenTelemetry\Context\Context;
     spl_autoload_register([$loader, 'loadClass'], true, false);
 
     $started = false;
-    \OpenTelemetry\Instrumentation\hook(ClassLoader::class, 'register', post: static function () use (&$started): void {
+    \OpenTelemetry\Instrumentation\hook(ClassLoader::class, 'register', post: static function () use (&$started, $loader): void {
         if ($started) {
             return;
         }
         $started = true;
+        // A package that the application has too keeps the files of the application.
+        // An application with OpenTelemetry of its own gets no spans of this bundle.
+        $vendors = method_exists(ClassLoader::class, 'getRegisteredLoaders') ? array_keys(ClassLoader::getRegisteredLoaders()) : [];
+        $files = [];
         foreach (require __DIR__ . '/vendor/composer/autoload_files.php' as $id => $file) {
+            $package = implode('/', array_slice(explode('/', substr($file, strlen(__DIR__ . '/vendor/'))), 0, 2));
+            foreach ($vendors as $vendor) {
+                if (is_dir($vendor . '/' . $package)) {
+                    if (str_starts_with($package, 'open-telemetry/')) {
+                        spl_autoload_unregister([$loader, 'loadClass']);
+                        return;
+                    }
+                    continue 2;
+                }
+            }
+            $files[$id] = $file;
+        }
+        foreach ($files as $id => $file) {
             if (empty($GLOBALS['__composer_autoload_files'][$id])) {
                 $GLOBALS['__composer_autoload_files'][$id] = true;
                 require $file;

@@ -19,6 +19,8 @@ are noted per entry.
   before `composer install`**, with `patches/`, the `extra.patches-file` files
   and the local `extra.patches` sources. `check-patches.php` fails the build
   for each `*.patch` file of those folders that is not in the installed code.
+  It checks a vaimo `@type bundle` patch with its `@cwd` and `@level`, and a
+  patch that changes a file after another patch.
 - **Magento: nginx answers 403 for each `.phtml`, `.htaccess` and `.git`
   path**, as Magento's `nginx.conf.sample` does.
 

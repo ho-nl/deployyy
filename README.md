@@ -323,10 +323,19 @@ leave it empty to send no spans.
 
 The spans of a request:
 
-- the request, named by its method, with `url.path` and
-  `http.response.status_code`;
-- each PDO call, and each call of Guzzle or of a PSR-18 client;
-- with Laravel, the route, each queue job, each Eloquent call and each command.
+- the request, with `url.path` and `http.response.status_code`, named by its
+  method and its route: `GET catalog_category_view`, or `POST graphql
+  productDetail` with `graphql.operation.name`, `graphql.operation.type` and
+  an event `graphql.error` for each error of the response;
+- each call of Guzzle or of a PSR-18 client;
+- with Laravel, the route, each query, each queue job and each command;
+- with Magento ([`otel-magento.php`](recipes/magento/platform/otel-magento.php)):
+  each SQL statement (at most 500), each Redis command of `Credis_Client`
+  (at most 300), each OpenSearch call (at most 50), each GraphQL resolver (at
+  most 3 per field and 200 in total), and each event, observer and template
+  that takes 5 ms or longer (at most 100). The request span counts each of
+  them in `magento.<kind>.count` and sums their time in
+  `magento.<kind>.duration_ms`.
 
 A log line of a PSR-3 logger, such as Monolog, holds `trace_id` and `span_id`
 in its context.

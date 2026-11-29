@@ -43,3 +43,4 @@ jobs:
               diff -u "recipes/magento/platform/$f" "recipes/$r/platform/$f"
             done
           done
+          diff -u recipes/magento/platform/otel-magento.php recipes/mageos-3/platform/otel-magento.php

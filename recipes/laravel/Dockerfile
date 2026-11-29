@@ -67,15 +67,22 @@ RUN --mount=type=secret,id=build-env,required=false,mode=0444 \
     fi
 
 # OpenTelemetry for PHP-FPM (README, "Traces"): the bundle of .platform/otel-* for PHP
-# 8.2 and later. An application with an open-telemetry package of its own gets none.
+# 8.2 and later. The bundle takes the version of each open-telemetry package of the
+# application. An application with open-telemetry/sdk, or whose versions no bundle
+# fits, gets none.
 COPY --chown=docker:docker .platform/otel-composer.json /tmp/otel/composer.json
 COPY --chown=docker:docker .platform/otel-composer.lock /tmp/otel/composer.lock
 COPY --chown=docker:docker .platform/otel-bootstrap.php /tmp/otel/bootstrap.php
 COPY --chown=docker:docker .platform/otel-laravel.php /tmp/otel/hooks.php
-RUN if php -r 'exit(PHP_VERSION_ID >= 80200 ? 0 : 1);' \
-      && ! grep -q '"name": "open-telemetry/' composer.lock 2>/dev/null; then \
+RUN with=$(php -r '$l = json_decode((string) @file_get_contents("composer.lock"), true); foreach ($l["packages"] ?? [] as $p) { if (strpos($p["name"], "open-telemetry/") === 0) { echo " --with=", $p["name"], ":", $p["version"]; } }'); \
+    if ! php -r 'exit(PHP_VERSION_ID >= 80200 ? 0 : 1);' || echo "$with" | grep -q 'open-telemetry/sdk:'; then \
+      rm -rf /tmp/otel && mkdir /tmp/otel; \
+    elif [ -z "$with" ]; then \
       composer install -d /tmp/otel --no-interaction --no-dev --prefer-dist --optimize-autoloader; \
-    else rm -rf /tmp/otel && mkdir /tmp/otel; fi
+    elif ! composer update -d /tmp/otel 'open-telemetry/*' --with-all-dependencies $with --no-interaction --no-dev --prefer-dist --optimize-autoloader; then \
+      echo "No OpenTelemetry bundle fits the open-telemetry packages of the application, so PHP-FPM sends no spans."; \
+      rm -rf /tmp/otel && mkdir /tmp/otel; \
+    fi
 
 FROM thecodingmachine/php:${PHP_VERSION}-v5-fpm AS php-fpm
 ARG PHP_VERSION

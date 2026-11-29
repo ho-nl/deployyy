@@ -39,5 +39,7 @@ jobs:
           done
           diff -u recipes/magento/platform/sendmail-tagged recipes/laravel/platform/sendmail-tagged
           for r in mageos-3 laravel; do
-            diff -ru recipes/magento/platform/otel "recipes/$r/platform/otel"
+            for f in otel-composer.json otel-composer.lock otel-bootstrap.php; do
+              diff -u "recipes/magento/platform/$f" "recipes/$r/platform/$f"
+            done
           done

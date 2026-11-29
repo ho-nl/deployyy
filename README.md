@@ -319,9 +319,9 @@ The spans of a request:
 A log line of a PSR-3 logger, such as Monolog, holds `trace_id` and `span_id`
 in its context.
 
-The image installs [`.platform/otel`](recipes/magento/platform/otel/composer.json)
+The image installs [`.platform/otel-composer.json`](recipes/magento/platform/otel-composer.json)
 in `/usr/local/lib/deployyy/otel`, and its
-[`bootstrap.php`](recipes/magento/platform/otel/bootstrap.php) runs before each
+[`otel-bootstrap.php`](recipes/magento/platform/otel-bootstrap.php) runs before each
 request. Its classes load after those of the application, so the application
 keeps its own version of each package. An application that requires
 `open-telemetry/sdk` gets no bundle and configures OpenTelemetry itself.

@@ -13,12 +13,12 @@ for f in recipes/*/platform/*.php; do php -l "$f"; done
 for f in recipes/*/platform/*.mjs; do node --check "$f"; done
 ```
 
-`.github/workflows/lint.yml` runs the same checks and fails when a shared
-Magento support file differs between `recipes/mageos-3/platform/` and
-`recipes/magento/platform/` (`nginx-default.conf`, `sendmail-tagged`,
-`check-patches.php`, `platform-module.php`), or when
-`recipes/laravel/platform/sendmail-tagged` differs from the Magento copy. Change
-each copy.
+`.github/workflows/lint.yml` runs the same checks and fails when
+`sendmail-tagged`, `otel-composer.json`, `otel-composer.lock` or
+`otel-bootstrap.php` of `recipes/laravel/platform/` differs from the copy in
+`recipes/magento/platform/`. Change both copies.
+
+`recipes/magento` builds each Magento Open Source and Mage-OS line.
 
 A recipe change reaches an app through a recipe version that pins its commit
 (`build.commit` in kubernetes-cluster `platform/deployyy/catalog/recipes.yaml`).

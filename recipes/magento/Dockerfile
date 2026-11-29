@@ -1,16 +1,16 @@
 # syntax=docker/dockerfile:1.7
 # PLATFORM BUILD RECIPE — Magento Open Source 2.4.6, 2.4.7, 2.4.8 and 2.4.9
-# (lines magento-246 … magento-249). The hosted build (deployyy-operator
+# (lines magento-2.4.6 … magento-2.4.9) and Mage-OS 3 and 4 (lines mageos-3,
+# mageos-4; Magento core 2.4.9). The hosted build (deployyy-operator
 # internal/build) overlays it into a project checkout UNLESS the project ships
 # its own Dockerfile (a repo-local Dockerfile wins wholesale; repo-local
-# .platform/* files win per file). Derived from the live-validated mageos-3
-# recipe; the differences are marked "(not in mageos-3)".
+# .platform/* files win per file).
 #
 # Build-args (the hosted build resolves them):
 #   PHP_VERSION      — the line's default, 8.2 (2.4.6), 8.3 (2.4.7), 8.4 (2.4.8,
-#                      2.4.9), or the project's choice among the versions the
-#                      line supports (8.5 on 2.4.9 once the platform offers
-#                      it).
+#                      2.4.9, Mage-OS), or the project's choice among the
+#                      versions the line supports (8.5 on 2.4.9 and Mage-OS
+#                      once the platform offers it).
 #   PLATFORM_LOCALES — space-separated store-view locales for the DB-less
 #                      static-content:deploy (en_US default).
 #
@@ -48,7 +48,8 @@ COPY --from=path-repositories --chown=docker:docker /tmp/path-repositories/ /tmp
 # The project's own patches (vaimo/composer-patches, `extra.patches-search: patches` or
 # `extra.patches` sources under ./patches/) MUST be in the context BEFORE `composer install`
 # — the plugin applies them during install, and a missing directory is a SILENT no-op:
-# every patch skipped, build green, unpatched image shipped. The character-class glob keeps
+# every patch skipped, build green, unpatched image shipped (seen on the StyleSmuggler
+# 0-day, Sansec 2026-09-05, where the guard lives in exactly such a patch). The character-class glob keeps
 # the directory OPTIONAL (COPY fails on a plain missing source; with composer.json as a
 # guaranteed match it does not); the stray composer.json copy is removed again.
 COPY --chown=docker:docker composer.json patche[s] /tmp/magento/patches/
@@ -67,8 +68,7 @@ RUN --mount=type=secret,id=build-env,required=false,mode=0444 \
     if [ -s /run/secrets/composer-auth ]; then export COMPOSER_AUTH="$(cat /run/secrets/composer-auth)"; fi; \
     composer install --no-interaction --no-dev --prefer-dist --optimize-autoloader
 COPY --chown=docker:docker . /tmp/magento/
-# (not in mageos-3) A checkout of the recipes in the build context is not part of the
-# application.
+# A checkout of the recipes in the build context is not part of the application.
 RUN rm -rf /tmp/magento/.platform-recipes
 # Fail the build for a patch that never reached the code. vaimo/composer-patches can skip
 # a patch WITHOUT failing — a header naming no installed package, or the folder scan's
@@ -80,7 +80,7 @@ RUN --mount=type=secret,id=build-env,required=false,mode=0444 \
     . /usr/local/lib/deployyy/php-build-env.sh; \
     php .platform/check-patches.php
 
-# (not in mageos-3) Platform modules. Each goes to app/code (Magento's own
+# Platform modules. Each goes to app/code (Magento's own
 # non-composer module path, loaded by app/etc/NonComposerComponentRegistration.php)
 # and is enabled in app/etc/config.php, so the project's composer.lock is not touched.
 # A module the project already has, or disabled on purpose in config.php, is left alone.
@@ -182,7 +182,8 @@ RUN --mount=type=secret,id=build-env,required=false,mode=0444 \
 # A cache type that is ABSENT from env.php's `cache_types` is DISABLED — Magento's
 # Framework\App\Cache\State::isEnabled() returns false for a missing key, silently. The list
 # varies by version AND edition AND installed third-party modules (CE 2.4.6 = 14 types,
-# CE 2.4.7 = 15, a third-party module can add its own), so it is generated from the tree.
+# CE 2.4.7 = 15, Adobe Commerce 2.4.7 = 18, CE 2.4.9 with Algolia = 16 through its
+# algolia_indexer), so it is generated from the tree.
 # env.php reads the generated app/etc/cache_types.php.
 RUN set -eu; \
     find vendor app -path '*/etc/cache.xml' -print0 2>/dev/null \
@@ -214,7 +215,7 @@ RUN --mount=type=secret,id=build-env,required=false,mode=0444 \
     php bin/magento setup:di:compile \
     && php bin/magento setup:static-content:deploy -f -j"$(nproc)" ${PLATFORM_LOCALES} \
     && rm -rf var/cache var/page_cache var/generation
-# (not in mageos-3) Record what static-content:deploy actually baked, for env.php.
+# Record what static-content:deploy actually baked, for env.php.
 #
 # In production mode Magento never regenerates static artefacts at runtime, so the
 # runtime minification settings must describe the files in the image. The build is
@@ -233,10 +234,13 @@ RUN set -eu; \
     printf '<?php\n// GENERATED AT BUILD TIME by the platform Dockerfile — do not edit.\n// What static-content:deploy baked into this image; env.php pins runtime config to it.\nreturn ["js" => "%s", "css" => "%s", "html" => "0"];\n' "$js" "$css" > app/etc/static_build.php; \
     echo "static build: js minified=$js css minified=$css html minified=0"
 # WORKAROUND — guarantee the adminhtml JS translation dictionary exists. The DB-less
-# static-content:deploy never writes js-translation.json for adminhtml (the generator
-# needs the `translation` table and only logs its failure), so the admin 404s on it.
-# An empty dictionary is correct for an en_US admin; a non-English admin loses its JS
-# translations until the platform has a DB-backed deploy. See recipes/mageos-3.
+# static-content:deploy never writes js-translation.json for adminhtml, so the admin 404s
+# on it (requirejs 'text!js-translation.json'). The generator
+# (Magento\Deploy\Service\DeployTranslationsDictionary::deploy()) needs the `translation`
+# table (Json\PreProcessor::process() calls translate->loadData()) and only logs its
+# failure; the same deploy with a database attached writes the file. An empty dictionary
+# is correct for an en_US admin; a non-English admin loses its JS translations until the
+# platform has a DB-backed deploy.
 RUN set -eu; for d in pub/static/adminhtml/*/*/*/; do \
       [ -d "$d" ] || continue; \
       [ -e "$d/js-translation.json" ] || { printf '{}' > "$d/js-translation.json"; echo "seeded empty js-translation.json in $d"; }; \
@@ -280,7 +284,7 @@ RUN if php -r 'exit(PHP_VERSION_ID >= 80200 ? 0 : 1);' \
 
 # Stage 2: php-fpm runtime
 #
-# (not in mageos-3) Runs under Pod Security Standard `restricted`: numeric non-root
+# Runs under Pod Security Standard `restricted`: numeric non-root
 # user, no sudo, nothing that needs privilege escalation. The base image's entrypoint
 # re-execs itself through `sudo` to write PHP config from PHP_EXTENSION_*/PHP_INI_*
 # variables; here the few files it writes are owned by the app user, and a sudo-less
@@ -293,7 +297,10 @@ RUN if php -r 'exit(PHP_VERSION_ID >= 80200 ? 0 : 1);' \
 # account and GraphQL pages too, and the image's 8 MB of interned strings is full after
 # one listing page. The image never changes after the build, so OPcache does not check
 # file times; a dev box sets PHP_INI_OPCACHE__VALIDATE_TIMESTAMPS=1 at runtime.
-FROM thecodingmachine/php:${PHP_VERSION}-v5-fpm AS php-fpm
+#
+# Node is in the runtime image: the cache-clean container of a dev box runs
+# mage-os/magento-cache-clean (cache-clean.js) on this image.
+FROM thecodingmachine/php:${PHP_VERSION}-v5-fpm-node22 AS php-fpm
 ARG PHP_VERSION
 # The PHP version of the role `app`, read by the operator (docs/MANUAL-BUILDS.md).
 LABEL app.deployyy.php="${PHP_VERSION}"
@@ -399,7 +406,7 @@ CMD ["php-fpm"]
 
 # Stage 3: nginx (serves pub/, proxies PHP to FPM on :9000)
 #
-# (not in mageos-3) nginx-unprivileged: the master runs as uid 101 and listens on
+# nginx-unprivileged: the master runs as uid 101 and listens on
 # 8080 (the platform port), pid and temp files under /tmp — no root, no capabilities.
 FROM nginxinc/nginx-unprivileged:1.26-alpine AS nginx
 COPY .platform/nginx-default.conf /etc/nginx/conf.d/default.conf

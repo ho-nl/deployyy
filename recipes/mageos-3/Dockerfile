@@ -174,6 +174,7 @@ RUN --mount=type=secret,id=build-env,required=false,mode=0444 \
 COPY --chown=docker:docker .platform/otel-composer.json /tmp/otel/composer.json
 COPY --chown=docker:docker .platform/otel-composer.lock /tmp/otel/composer.lock
 COPY --chown=docker:docker .platform/otel-bootstrap.php /tmp/otel/bootstrap.php
+COPY --chown=docker:docker .platform/otel-magento.php /tmp/otel/magento.php
 RUN if php -r 'exit(PHP_VERSION_ID >= 80200 ? 0 : 1);' \
       && ! grep -q '"name": "open-telemetry/sdk"' composer.lock 2>/dev/null; then \
       composer install -d /tmp/otel --no-interaction --no-dev --prefer-dist --optimize-autoloader; \

@@ -60,6 +60,9 @@ use OpenTelemetry\Context\Context;
         foreach ($headers as $name => $value) {
             $_SERVER['HTTP_' . strtoupper(str_replace('-', '_', $name))] = $value;
         }
+        if (is_file(__DIR__ . '/magento.php')) {
+            (require __DIR__ . '/magento.php')($span, $method);
+        }
         register_shutdown_function(static function () use ($span, $scope): void {
             $status = http_response_code() ?: 200;
             $span->setAttribute('http.response.status_code', $status);

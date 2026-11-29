@@ -1,10 +1,19 @@
 <?php
 /**
- * PLATFORM BUILD CHECK: every patch file in patches/ is actually applied.
+ * PLATFORM BUILD CHECK: every patch file in the patch folders is actually applied.
  *
- * Run by the recipe Dockerfile right after `composer install`, from the
- * project root (php .platform/check-patches.php). It fails the build, naming
- * the file, when a *.patch under patches/ did not reach the installed code.
+ * The patch folders are patches/ and each folder in `extra.patches-search` of
+ * composer.json (one folder or a list).
+ *
+ * `php .platform/check-patches.php copy <target>`, from the project root,
+ * copies the patch folders, the `extra.patches-file` files and the local
+ * `extra.patches` sources to the same paths below <target>. The recipe
+ * Dockerfile copies them into the build before `composer install`, because
+ * vaimo/composer-patches skips a patch whose file is not there yet.
+ *
+ * `php .platform/check-patches.php`, from the project root, runs right after
+ * `composer install`. It fails the build, naming the file, when a *.patch in a
+ * patch folder did not reach the installed code.
  *
  * Why: vaimo/composer-patches can skip a patch without failing. A patch only
  * found by the `extra.patches-search` folder scan is silently dropped when
@@ -22,52 +31,91 @@
  *
  * Target per file: its `extra.patches` declaration (composer.json, or a
  * `patches-file` it names) wins; otherwise the vaimo header (@package, or its
- * aliases @target/@module/@targets). A file that is in patches/ on purpose but
- * must not be applied carries `@skip` in its header (vaimo's own flag); vaimo's
- * dev-only patches (`@type dev`) are skipped too, the build installs --no-dev.
+ * aliases @target/@module/@targets). A file that is in a patch folder on purpose
+ * but must not be applied carries `@skip` in its header (vaimo's own flag);
+ * vaimo's dev-only patches (`@type dev`) are skipped too, the build installs --no-dev.
  */
 
 $root = getcwd();
-$patchDir = $root . '/patches';
+$composer = json_decode((string) @file_get_contents($root . '/composer.json'), true) ?: [];
+$extra = $composer['extra'] ?? [];
 
-if (!is_dir($patchDir)) {
-    exit(0);
-}
+// A path of composer.json inside the project, relative to its root, or null.
+$local = function ($path) {
+    if (!is_string($path) || $path === '' || $path[0] === '/' || preg_match('#^[a-z]+://#i', $path) || str_contains($path, '..')) {
+        return null;
+    }
+    $path = trim(preg_replace('#^(\./)+#', '', $path), '/');
+    return $path === '' ? null : $path;
+};
 
-$files = [];
-$it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($patchDir, FilesystemIterator::SKIP_DOTS));
-foreach ($it as $f) {
-    if ($f->isFile() && preg_match('/\.patch$/i', $f->getFilename())) {
-        $files[] = substr($f->getPathname(), strlen($root) + 1);
+$folders = [];
+foreach (array_merge(['patches'], (array) ($extra['patches-search'] ?? [])) as $folder) {
+    if (($path = $local($folder)) !== null) {
+        $folders[$path] = true;
+    } else {
+        echo "Patch folder $folder is outside the project: the build has no copy of it\n";
     }
 }
-sort($files);
-
-if (!$files) {
-    exit(0);
-}
-
-$composer = json_decode((string) file_get_contents($root . '/composer.json'), true) ?: [];
-$extra = $composer['extra'] ?? [];
 
 // Explicit declarations: path => package.
 $declared = [];
-$collect = function ($patches) use (&$declared) {
+$collect = function ($patches) use (&$declared, $local) {
     foreach ((array) $patches as $package => $defs) {
         foreach ((array) $defs as $label => $def) {
-            $source = is_string($def) ? $def : ($def['source'] ?? $def['url'] ?? null);
-            if (is_string($source) && !preg_match('#^[a-z]+://#i', $source)) {
-                $declared[ltrim(preg_replace('#^\./#', '', $source), '/')] = $package;
+            $source = $local(is_string($def) ? $def : ($def['source'] ?? $def['url'] ?? null));
+            if ($source !== null) {
+                $declared[$source] = $package;
             }
         }
     }
 };
 $collect($extra['patches'] ?? []);
-foreach ((array) ($extra['patches-file'] ?? []) as $patchesFile) {
+$patchesFiles = array_filter(array_map($local, (array) ($extra['patches-file'] ?? [])), 'is_string');
+foreach ($patchesFiles as $patchesFile) {
     $json = is_file($root . '/' . $patchesFile)
         ? json_decode((string) file_get_contents($root . '/' . $patchesFile), true)
         : null;
     $collect($json['patches'] ?? []);
+}
+
+if (($argv[1] ?? null) === 'copy') {
+    $target = $argv[2];
+    if (!is_dir($target) && !mkdir($target, 0777, true)) {
+        exit(1);
+    }
+    // A declared source below vendor/ arrives with its package.
+    $sources = array_filter(array_keys($declared), fn ($path) => strncmp($path, 'vendor/', 7) !== 0);
+    foreach (array_unique(array_merge(array_keys($folders), $patchesFiles, $sources)) as $path) {
+        if (!file_exists("$root/$path")) {
+            continue;
+        }
+        passthru('mkdir -p ' . escapeshellarg(dirname("$target/$path")) . ' && cp -a ' . escapeshellarg("$root/$path") . ' ' . escapeshellarg("$target/$path"), $code);
+        if ($code !== 0) {
+            exit($code);
+        }
+        echo "Patches for the dependency step: $path\n";
+    }
+    exit(0);
+}
+
+$files = [];
+foreach (array_keys($folders) as $folder) {
+    if (!is_dir("$root/$folder")) {
+        continue;
+    }
+    $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator("$root/$folder", FilesystemIterator::SKIP_DOTS));
+    foreach ($it as $f) {
+        if ($f->isFile() && preg_match('/\.patch$/i', $f->getFilename())) {
+            $files[] = substr($f->getPathname(), strlen($root) + 1);
+        }
+    }
+}
+$files = array_unique($files);
+sort($files);
+
+if (!$files) {
+    exit(0);
 }
 
 // Installed packages: name => install directory.
@@ -86,7 +134,7 @@ if (isset($composer['name'])) {
 $patchBin = trim((string) shell_exec('command -v patch 2>/dev/null'));
 $gitBin = trim((string) shell_exec('command -v git 2>/dev/null'));
 if ($patchBin === '' && $gitBin === '') {
-    fwrite(STDERR, "FATAL: check-patches.php needs `patch` or `git` to verify patches/. Install one of them in the image.\n");
+    fwrite(STDERR, "FATAL: check-patches.php needs `patch` or `git` to verify the patch folders. Install one of them in the image.\n");
     exit(1);
 }
 
@@ -158,7 +206,7 @@ foreach ($files as $file) {
 }
 
 if ($failures) {
-    fwrite(STDERR, "FATAL: patches in patches/ that are not in the installed code:\n");
+    fwrite(STDERR, "FATAL: patches in the patch folders that are not in the installed code:\n");
     foreach ($failures as $failure) {
         fwrite(STDERR, "  - $failure\n");
     }

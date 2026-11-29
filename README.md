@@ -43,8 +43,8 @@ project's root directory names that folder.
 - If the repository root holds no application, connecting the repository
   sets the root directory to the subfolder that holds one.
 - The build reads `composer.json`, `composer.lock`, `package.json`, `.nvmrc`,
-  `.node-version`, `Dockerfile`, `.platform/`, `patches/` and the Varnish VCL
-  files from that folder.
+  `.node-version`, `Dockerfile`, `.platform/`, the patch folders and the
+  Varnish VCL files from that folder.
 - The folder is the Docker build context. Files outside it do not reach the
   image.
 - In this README, "the root of your repository" means the application
@@ -124,8 +124,9 @@ recipe, so nginx matches it first.
    Dockerfile. A file in your `.platform/` directory replaces only the recipe
    file with the same name.
 4. **Patches.** Put [vaimo/composer-patches](https://github.com/vaimo/composer-patches)
-   files in a `patches/` directory. Declare each one in `extra.patches` of
-   `composer.json`:
+   files in a patch folder: `patches/`, or each folder that
+   `extra.patches-search` of `composer.json` names. Declare each one in
+   `extra.patches` of `composer.json`:
 
    ```json
    "extra": {
@@ -137,18 +138,18 @@ recipe, so nginx matches it first.
    }
    ```
 
-   The recipe copies `patches/` into the build before `composer install`, so
+   The recipe copies the patch folders, the `extra.patches-file` files and the
+   local `extra.patches` sources into the build before `composer install`, so
    the plugin applies them. After the install, `.platform/check-patches.php`
-   fails the build for every `*.patch` file in `patches/` that is not in the
-   installed code.
+   fails the build for every `*.patch` file in a patch folder that is not in
+   the installed code.
 
-   Use `extra.patches`, not the `extra.patches-search` folder scan. The scan
-   skips a patch whose header names no installed package. It also skips every
-   patch for a branch install such as `dev-main`, unless the header has
-   `@version *`. `check-patches.php` then fails the build for those patches.
+   The `extra.patches-search` folder scan skips a patch whose header names no
+   installed package. It also skips every patch for a branch install such as
+   `dev-main`, unless the header has `@version *`. `check-patches.php` then
+   fails the build for those patches. Declare such a patch in `extra.patches`.
 
-   Add `@skip` to the header of a patch file that must not be applied. A
-   project without `patches/` is not affected.
+   Add `@skip` to the header of a patch file that must not be applied.
 
 ### Images
 

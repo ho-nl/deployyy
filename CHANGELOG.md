@@ -15,6 +15,10 @@ are noted per entry.
   minification to match. `recipes/mageos-3` is removed. The new recipe version
   rebuilds the commit that each environment runs.
 - **The Magento runtime image has Node 22**, for `cache-clean.js` of a dev box.
+- **Magento: each patch folder of `extra.patches-search` is in the build
+  before `composer install`**, with `patches/`, the `extra.patches-file` files
+  and the local `extra.patches` sources. `check-patches.php` fails the build
+  for each `*.patch` file of those folders that is not in the installed code.
 
 ### Logs and traces
 

@@ -20,19 +20,21 @@
 #   - queue_poison_pill has no primary key in core, which Group Replication
 #     rejects: a platform module adds one when no module in the tree does
 #     (below).
-#   - composer-patches need patches/ in the context BEFORE composer install
-#     (below).
+#   - composer-patches need the patch folders in the context BEFORE composer
+#     install (below).
 #   - runtime minification must match the baked artefacts: the build records
 #     what static-content:deploy produced in app/etc/static_build.php and
 #     env.php pins exactly that (below, and .platform/env.php).
 ARG PHP_VERSION=8.4
 
 # Stage 1: dependencies + compile + static content
-# The directories of the composer.json path repositories, for the dependency
-# step: a change elsewhere in the code keeps the dependency layer.
-FROM thecodingmachine/php:${PHP_VERSION}-v5-fpm-node22 AS path-repositories
+# The directories of the composer.json path repositories and the patches of
+# vaimo/composer-patches, for the dependency step: a change elsewhere in the
+# code keeps the dependency layer.
+FROM thecodingmachine/php:${PHP_VERSION}-v5-fpm-node22 AS dependency-sources
 COPY . /tmp/src/
-RUN php /tmp/src/.platform/path-repositories.php /tmp/src /tmp/path-repositories
+RUN php /tmp/src/.platform/path-repositories.php /tmp/src /tmp/dependency-sources \
+    && cd /tmp/src && php .platform/check-patches.php copy /tmp/dependency-sources
 
 FROM thecodingmachine/php:${PHP_VERSION}-v5-fpm-node22 AS builder
 
@@ -44,16 +46,13 @@ ENV PHP_EXTENSION_GD=1 PHP_EXTENSION_INTL=1 PHP_EXTENSION_OPCACHE=1 \
 COPY .platform/php-extensions.php .platform/php-build-env.sh /usr/local/lib/deployyy/
 USER docker
 COPY --chown=docker:docker composer.json composer.lock* /tmp/magento/
-COPY --from=path-repositories --chown=docker:docker /tmp/path-repositories/ /tmp/magento/
-# The project's own patches (vaimo/composer-patches, `extra.patches-search: patches` or
-# `extra.patches` sources under ./patches/) MUST be in the context BEFORE `composer install`
-# — the plugin applies them during install, and a missing directory is a SILENT no-op:
-# every patch skipped, build green, unpatched image shipped (seen on the StyleSmuggler
-# 0-day, Sansec 2026-09-05, where the guard lives in exactly such a patch). The character-class glob keeps
-# the directory OPTIONAL (COPY fails on a plain missing source; with composer.json as a
-# guaranteed match it does not); the stray composer.json copy is removed again.
-COPY --chown=docker:docker composer.json patche[s] /tmp/magento/patches/
-RUN rm -f /tmp/magento/patches/composer.json
+# The project's own patches (vaimo/composer-patches: patches/, the folders of
+# `extra.patches-search`, `extra.patches-file` and local `extra.patches` sources) MUST be in
+# the context BEFORE `composer install`. The plugin applies them during install, and a
+# missing file is a SILENT no-op: every patch skipped, build green, unpatched image shipped
+# (seen on the StyleSmuggler 0-day, Sansec 2026-09-05, where the guard lives in exactly
+# such a patch).
+COPY --from=dependency-sources --chown=docker:docker /tmp/dependency-sources/ /tmp/magento/
 WORKDIR /tmp/magento
 # The extensions that composer.json and composer.lock require: on in each PHP step
 # (php-build-env.sh, with the PHP_* build variables) and in the image (php-entrypoint.sh).
@@ -74,8 +73,8 @@ RUN rm -rf /tmp/magento/.platform-recipes
 # a patch WITHOUT failing — a header naming no installed package, or the folder scan's
 # implicit `@version >=0.0.0` against a branch install (dev-main) — and the build then
 # says "Nothing to patch", stays green and ships the code unpatched (deployyy-operator
-# #276). This checks the installed code itself: every *.patch in patches/ must reverse
-# cleanly in its target package, or the build stops naming the file.
+# #276). This checks the installed code itself: every *.patch in a patch folder must
+# reverse cleanly in its target package, or the build stops naming the file.
 RUN --mount=type=secret,id=build-env,required=false,mode=0444 \
     . /usr/local/lib/deployyy/php-build-env.sh; \
     php .platform/check-patches.php

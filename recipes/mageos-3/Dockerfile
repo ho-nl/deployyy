@@ -169,9 +169,11 @@ RUN --mount=type=secret,id=build-env,required=false,mode=0444 \
     . /usr/local/lib/deployyy/php-build-env.sh; \
     php -r '$f="app/etc/config.php"; $c=include $f; unset($c["scopes"]); file_put_contents($f,"<?php\nreturn ".var_export($c,true).";\n"); fwrite(STDERR,"build-only scopes stripped\n");'
 
-# OpenTelemetry for PHP-FPM (README, "Traces"): the bundle of .platform/otel for PHP
+# OpenTelemetry for PHP-FPM (README, "Traces"): the bundle of .platform/otel-* for PHP
 # 8.2 and later. An application that requires open-telemetry/sdk itself gets none.
-COPY --chown=docker:docker .platform/otel /tmp/otel
+COPY --chown=docker:docker .platform/otel-composer.json /tmp/otel/composer.json
+COPY --chown=docker:docker .platform/otel-composer.lock /tmp/otel/composer.lock
+COPY --chown=docker:docker .platform/otel-bootstrap.php /tmp/otel/bootstrap.php
 RUN if php -r 'exit(PHP_VERSION_ID >= 80200 ? 0 : 1);' \
       && ! grep -q '"name": "open-telemetry/sdk"' composer.lock 2>/dev/null; then \
       composer install -d /tmp/otel --no-interaction --no-dev --prefer-dist --optimize-autoloader; \
@@ -207,7 +209,7 @@ ENV PHP_EXTENSION_GD=1 PHP_EXTENSION_INTL=1 PHP_EXTENSION_OPCACHE=1 \
     PHP_INI_OPCACHE__MAX_ACCELERATED_FILES=130000 PHP_INI_OPCACHE__VALIDATE_TIMESTAMPS=0 \
     TEMPLATE_PHP_INI=production
 # The settings of the OpenTelemetry SDK. OTEL_EXPORTER_OTLP_ENDPOINT, a value of the
-# recipe, starts the traces of PHP-FPM (.platform/otel/bootstrap.php).
+# recipe, starts the traces of PHP-FPM (.platform/otel-bootstrap.php).
 ENV PHP_EXTENSION_OPENTELEMETRY=1 OTEL_PHP_AUTOLOAD_ENABLED=true OTEL_SERVICE_NAME=magento \
     OTEL_PHP_PSR3_MODE=inject OTEL_METRICS_EXPORTER=none OTEL_LOGS_EXPORTER=none \
     OTEL_EXPORTER_OTLP_TIMEOUT=1000

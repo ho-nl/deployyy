@@ -17,6 +17,12 @@ use OpenTelemetry\Context\Context;
         || !is_file(__DIR__ . '/vendor/composer/ClassLoader.php')) {
         return;
     }
+    // A request without a sampled traceparent, such as a health check of the kubelet, loads no
+    // part of the bundle: OTEL_TRACES_SAMPLER=parentbased_always_off records no span of it.
+    if (!preg_match('/^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-([0-9a-f]{2})$/', $_SERVER['HTTP_TRACEPARENT'] ?? '', $flags)
+        || !(hexdec($flags[1]) & 1)) {
+        return;
+    }
     if (!class_exists(ClassLoader::class, false)) {
         require __DIR__ . '/vendor/composer/ClassLoader.php';
     }

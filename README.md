@@ -301,6 +301,37 @@ Deployyy refuses the variables of the image that a Deployyy feature replaces,
 such as `CRON_*` and `PHP_FPM_PM_*`: see deployyy-operator
 [`docs/VARIABLES.md`](https://github.com/ho-nl/deployyy-operator/blob/main/docs/VARIABLES.md#php-image-variables).
 
+## Traces
+
+Each PHP-FPM request of a Magento, Mage-OS or Laravel image on PHP 8.2 or later
+is one span, a child of the `traceparent` of the request. The SDK sends the
+spans to `OTEL_EXPORTER_OTLP_ENDPOINT`, a value of the recipe that names the
+collector of the platform. Set the variable to your own OTLP/HTTP endpoint, or
+leave it empty to send no spans.
+
+The spans of a request:
+
+- the request, named by its method, with `url.path` and
+  `http.response.status_code`;
+- each PDO call, and each call of Guzzle or of a PSR-18 client;
+- with Laravel, the route, each queue job, each Eloquent call and each command.
+
+A log line of a PSR-3 logger, such as Monolog, holds `trace_id` and `span_id`
+in its context.
+
+The image installs [`.platform/otel`](recipes/magento/platform/otel/composer.json)
+in `/usr/local/lib/deployyy/otel`, and its
+[`bootstrap.php`](recipes/magento/platform/otel/bootstrap.php) runs before each
+request. Its classes load after those of the application, so the application
+keeps its own version of each package. An application that requires
+`open-telemetry/sdk` gets no bundle and configures OpenTelemetry itself.
+
+| Variable | Image value |
+|---|---|
+| `OTEL_SERVICE_NAME` | `magento` or `laravel` |
+| `OTEL_EXPORTER_OTLP_TIMEOUT` | `1000` (milliseconds) |
+| `OTEL_PHP_DISABLED_INSTRUMENTATIONS` | none; `pdo,guzzle` turns those off |
+
 ## Unprivileged images
 
 Images from `recipes/magento` and `recipes/nextjs` run as a non-root user,

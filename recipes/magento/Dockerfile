@@ -267,6 +267,14 @@ RUN --mount=type=secret,id=build-env,required=false,mode=0444 \
     . /usr/local/lib/deployyy/php-build-env.sh; \
     php -r '$f="app/etc/config.php"; $c=include $f; unset($c["scopes"]); file_put_contents($f,"<?php\nreturn ".var_export($c,true).";\n"); fwrite(STDERR,"build-only scopes stripped\n");'
 
+# OpenTelemetry for PHP-FPM (README, "Traces"): the bundle of .platform/otel for PHP
+# 8.2 and later. An application that requires open-telemetry/sdk itself gets none.
+COPY --chown=docker:docker .platform/otel /tmp/otel
+RUN if php -r 'exit(PHP_VERSION_ID >= 80200 ? 0 : 1);' \
+      && ! grep -q '"name": "open-telemetry/sdk"' composer.lock 2>/dev/null; then \
+      composer install -d /tmp/otel --no-interaction --no-dev --prefer-dist --optimize-autoloader; \
+    else rm -rf /tmp/otel && mkdir /tmp/otel; fi
+
 # Stage 2: php-fpm runtime
 #
 # (not in mageos-3) Runs under Pod Security Standard `restricted`: numeric non-root
@@ -294,6 +302,11 @@ ENV PHP_EXTENSION_GD=1 PHP_EXTENSION_INTL=1 PHP_EXTENSION_OPCACHE=1 \
     PHP_INI_OPCACHE__MEMORY_CONSUMPTION=512 PHP_INI_OPCACHE__INTERNED_STRINGS_BUFFER=64 \
     PHP_INI_OPCACHE__MAX_ACCELERATED_FILES=130000 PHP_INI_OPCACHE__VALIDATE_TIMESTAMPS=0 \
     TEMPLATE_PHP_INI=production
+# The settings of the OpenTelemetry SDK. OTEL_EXPORTER_OTLP_ENDPOINT, a value of the
+# recipe, starts the traces of PHP-FPM (.platform/otel/bootstrap.php).
+ENV PHP_EXTENSION_OPENTELEMETRY=1 OTEL_PHP_AUTOLOAD_ENABLED=true OTEL_SERVICE_NAME=magento \
+    OTEL_PHP_PSR3_MODE=inject OTEL_METRICS_EXPORTER=none OTEL_LOGS_EXPORTER=none \
+    OTEL_EXPORTER_OTLP_TIMEOUT=1000
 USER root
 # The base image's ~/.bash_profile runs symfony-autocomplete, which prints a PHP 8.4
 # deprecation at each terminal login and keeps bash from reading ~/.profile and ~/.bashrc.
@@ -355,7 +368,9 @@ LABEL app.deployyy.pod-security="restricted"
 # Plain COPY and chmod in a RUN: COPY --chmod also sets the mode of the directory it
 # creates, and a directory without x stops every PHP process (exit 255).
 COPY .platform/env.php /usr/local/lib/deployyy/env.php
+COPY --from=builder /tmp/otel /usr/local/lib/deployyy/otel
 RUN printf '%s\n' '<?php' '(static function (): void { require __DIR__ . "/env.php"; })();' \
+      'if (is_file(__DIR__ . "/otel/bootstrap.php")) { require __DIR__ . "/otel/bootstrap.php"; }' \
       > /usr/local/lib/deployyy/prepend.php \
     && chown -R root:root /usr/local/lib/deployyy \
     && chmod 0755 /usr/local/lib/deployyy \

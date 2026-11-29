@@ -21,8 +21,21 @@ return static function (SpanInterface $root, string $method): void {
     $spans = 0;
     $named = false;
     // A plugin of a class runs through its generated Interceptor, which calls
-    // the same method of the class again.
-    $own = static fn (string $class): bool => !str_ends_with($class, '\\Interceptor');
+    // the same method of the same object again: only the outer call counts.
+    $running = [];
+    $enter = static function (string $hook, ?object $object) use (&$running): ?string {
+        $key = $hook . '#' . ($object === null ? 0 : spl_object_id($object));
+        if (isset($running[$key])) {
+            return null;
+        }
+        $running[$key] = true;
+        return $key;
+    };
+    $leave = static function (?string $key) use (&$running): void {
+        if ($key !== null) {
+            unset($running[$key]);
+        }
+    };
 
     $client = static function (string $kind, string $name, array $attributes) use ($tracer, $limits, &$counts, &$spans): ?array {
         $counts[$kind] = ($counts[$kind] ?? 0) + 1;
@@ -89,18 +102,21 @@ return static function (SpanInterface $root, string $method): void {
     // OpenSearch.
     $search = [];
     foreach (['query', 'bulkQuery', 'suggest'] as $call) {
-        hook('Magento\\OpenSearch\\Model\\SearchClient', $call, pre: static function ($object, array $params, string $class) use ($client, $own, $call, &$search): void {
-            $search[] = $own($class) ? $client('search', 'opensearch ' . $call, ['db.system.name' => 'opensearch', 'db.operation.name' => $call]) : null;
-        }, post: static function ($object, array $params, $result, ?Throwable $exception) use ($close, &$search): void {
-            $close(array_pop($search), $exception);
+        hook('Magento\\OpenSearch\\Model\\SearchClient', $call, pre: static function ($object, array $params) use ($client, $enter, $call, &$search): void {
+            $key = $enter('search.' . $call, $object);
+            $search[] = [$key, $key === null ? null : $client('search', 'opensearch ' . $call, ['db.system.name' => 'opensearch', 'db.operation.name' => $call])];
+        }, post: static function ($object, array $params, $result, ?Throwable $exception) use ($close, $leave, &$search): void {
+            [$key, $open] = array_pop($search) ?? [null, null];
+            $leave($key);
+            $close($open, $exception);
         });
     }
 
     // GraphQL: the operation names the server span. Magento has parsed the
     // query for its own logger.
-    hook('Magento\\GraphQl\\Model\\Query\\Logger\\LoggerPool', 'execute', pre: static function ($object, array $params, string $class) use ($root, $method, $own, &$named): void {
+    hook('Magento\\GraphQl\\Model\\Query\\Logger\\LoggerPool', 'execute', pre: static function ($object, array $params) use ($root, $method, &$named): void {
         $details = $params[0] ?? [];
-        if (!$own($class) || !is_array($details)) {
+        if (!is_array($details)) {
             return;
         }
         $operation = (string) ($details['GraphQlTopLevelOperationName'] ?? '');
@@ -131,15 +147,21 @@ return static function (SpanInterface $root, string $method): void {
     // deferred value ends its span when it resolves.
     $resolvers = [];
     $fields = [];
-    hook('Magento\\Framework\\GraphQl\\Query\\ResolverInterface', 'resolve', pre: static function ($object, array $params, string $class) use ($client, $own, &$resolvers, &$fields): void {
+    hook('Magento\\Framework\\GraphQl\\Query\\ResolverInterface', 'resolve', pre: static function ($object, array $params, string $class) use ($client, $enter, &$resolvers, &$fields): void {
+        $key = $enter('resolver', $object);
+        if ($key === null) {
+            $resolvers[] = [null, null];
+            return;
+        }
         $info = $params[2] ?? null;
         $field = is_object($info) ? ($info->parentType->name ?? '?') . '.' . ($info->fieldName ?? '?') : $class;
         $fields[$field] = ($fields[$field] ?? 0) + 1;
-        $resolvers[] = $own($class) && $fields[$field] <= 3
-            ? $client('resolver', $field, ['graphql.field.path' => $field, 'code.function.name' => $class . '::resolve'])
-            : null;
-    }, post: static function ($object, array $params, $result, ?Throwable $exception) use ($close, &$resolvers): void {
-        $open = array_pop($resolvers);
+        $resolvers[] = [$key, $fields[$field] <= 3
+            ? $client('resolver', $field, ['graphql.field.path' => $field, 'code.function.name' => preg_replace('/\\\\Interceptor$/', '', get_class($object)) . '::resolve'])
+            : null];
+    }, post: static function ($object, array $params, $result, ?Throwable $exception) use ($close, $leave, &$resolvers): void {
+        [$key, $open] = array_pop($resolvers) ?? [null, null];
+        $leave($key);
         if ($open !== null && $exception === null && $result instanceof GraphQL\Executor\Promise\Adapter\SyncPromise) {
             [$span, $scope] = $open;
             $scope->detach();
@@ -179,17 +201,19 @@ return static function (SpanInterface $root, string $method): void {
     ];
     foreach ($measured as [$hookClass, $hookMethod, $kind, $name]) {
         $stack = [];
-        hook($hookClass, $hookMethod, pre: static function ($object, array $params, string $class) use ($own, $clock, $kind, &$stack, &$counts): void {
-            if (!$own($class)) {
+        hook($hookClass, $hookMethod, pre: static function ($object, array $params) use ($enter, $clock, $kind, &$stack, &$counts): void {
+            $key = $enter($kind, $object);
+            if ($key === null) {
                 $stack[] = null;
                 return;
             }
             $counts[$kind] = ($counts[$kind] ?? 0) + 1;
-            $stack[] = $clock->now();
-        }, post: static function ($object, array $params) use ($slow, $kind, $name, &$stack): void {
-            $start = array_pop($stack);
-            if ($start !== null) {
-                $slow($kind, $name($params), $start);
+            $stack[] = [$key, $clock->now()];
+        }, post: static function ($object, array $params) use ($slow, $leave, $kind, $name, &$stack): void {
+            $entry = array_pop($stack);
+            if ($entry !== null) {
+                $leave($entry[0]);
+                $slow($kind, $name($params), $entry[1]);
             }
         });
     }

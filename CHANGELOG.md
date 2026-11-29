@@ -21,6 +21,8 @@ are noted per entry.
   for each `*.patch` file of those folders that is not in the installed code.
   It checks a vaimo `@type bundle` patch with its `@cwd` and `@level`, and a
   patch that changes a file after another patch.
+  It leaves out a patch whose vaimo `@version` the installed version does not
+  meet, such as the patch of another Magento line, as vaimo does.
 - **Magento: nginx answers 403 for each `.phtml`, `.htaccess` and `.git`
   path**, as Magento's `nginx.conf.sample` does.
 

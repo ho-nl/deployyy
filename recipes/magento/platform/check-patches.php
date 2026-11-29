@@ -192,14 +192,14 @@ foreach ($files as $file) {
     }
 
     // vaimo's @version: `<constraint>` for the target package, or `<package>:<constraint>`.
-    // vaimo skips a patch whose constraint the installed version does not meet, such as the
-    // patch of another Magento line in a shared patch folder.
+    // vaimo skips a patch whose package is not installed or whose constraint the installed
+    // version does not meet, such as the patch of another Magento line in a shared patch folder.
     if (!empty($tags['version'])) {
         [$versionPackage, $constraint] = preg_match('#^([a-z0-9_.-]+/[a-z0-9_.-]+):(.+)$#i', $tags['version'], $m)
             ? [$m[1], trim($m[2])]
             : [$package, $tags['version']];
         if (!isset($installVersions[$versionPackage])) {
-            $failures[] = "$file: @version names $versionPackage, which is not installed. Mage-OS core packages are mage-os/*, not magento/*.";
+            echo "patch $file: @version $versionPackage:$constraint, not installed, not checked\n";
             continue;
         }
         if (!class_exists(\Composer\Semver\Semver::class) && is_file($root . '/vendor/autoload.php')) {

@@ -29,18 +29,10 @@ jobs:
           for f in recipes/*/platform/*.php; do php -l "$f"; done
           for f in recipes/*/platform/*.mjs; do node --check "$f"; done
 
-      # recipes/magento started from recipes/mageos-3. These support files must
-      # stay the same in both; a fix to one belongs in the other. Each PHP recipe
-      # holds the same sendmail-tagged and otel bundle.
-      - name: Shared Magento support files have not drifted
+      # Each PHP recipe holds the same sendmail-tagged and otel bundle.
+      - name: Shared PHP support files have not drifted
         run: |
-          for f in nginx-default.conf sendmail-tagged check-patches.php platform-module.php; do
-            diff -u "recipes/mageos-3/platform/$f" "recipes/magento/platform/$f"
-          done
           diff -u recipes/magento/platform/sendmail-tagged recipes/laravel/platform/sendmail-tagged
-          for r in mageos-3 laravel; do
-            for f in otel-composer.json otel-composer.lock otel-bootstrap.php; do
-              diff -u "recipes/magento/platform/$f" "recipes/$r/platform/$f"
-            done
+          for f in otel-composer.json otel-composer.lock otel-bootstrap.php; do
+            diff -u "recipes/magento/platform/$f" "recipes/laravel/platform/$f"
           done
-          diff -u recipes/magento/platform/otel-magento.php recipes/mageos-3/platform/otel-magento.php

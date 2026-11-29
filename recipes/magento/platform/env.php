@@ -38,13 +38,13 @@ $cacheTypes = is_file($cacheTypesFile) ? include $cacheTypesFile : [
     'config_webservice', 'translate',
 ];
 
-// The cache backend's NAME, which changed meaning in 2.4.9. From 2.4.9 Magento caches
-// through Symfony: SymfonyAdapterProvider resolves the backend by a short name ('redis'
-// or 'valkey') and silently falls back to the FILESYSTEM for anything else — including
-// the class name below, which made 2.4.9 run without its Redis cache (found 2026-10-03:
-// zero commands on redis-cache during a full page render). Before 2.4.9 the old factory
-// needs that class name and would treat 'redis' as unknown in turn. One recipe builds
-// every line, so ask the codebase which cache layer it has.
+// The cache backend's NAME, which changed meaning in 2.4.9. From 2.4.9 (Mage-OS 3 and 4
+// too) Magento caches through Symfony: SymfonyAdapterProvider resolves the backend by a
+// short name ('redis' or 'valkey') and silently falls back to the FILESYSTEM for anything
+// else — including the class name below, which made 2.4.9 run without its Redis cache
+// (found 2026-10-03: zero commands on redis-cache during a full page render). Before
+// 2.4.9 the old factory needs that class name and would treat 'redis' as unknown in turn.
+// One recipe builds every line, so ask the codebase which cache layer it has.
 $cacheBackend = class_exists(\Magento\Framework\Cache\Frontend\Adapter\SymfonyAdapterProvider::class)
     ? 'redis'
     : 'Magento\\Framework\\Cache\\Backend\\Redis';

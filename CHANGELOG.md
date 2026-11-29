@@ -6,6 +6,16 @@ are noted per entry.
 
 ## 2026-11-29
 
+### Builds
+
+- **Magento Open Source and Mage-OS build from one recipe,
+  `recipes/magento`.** A Mage-OS image runs as a non-root user without
+  `sudo`, nginx listens on 8080 without privileges, and the build records its
+  minified files in `app/etc/static_build.php`, so `env.php` sets runtime
+  minification to match. `recipes/mageos-3` is removed. The new recipe version
+  rebuilds the commit that each environment runs.
+- **The Magento runtime image has Node 22**, for `cache-clean.js` of a dev box.
+
 ### Logs and traces
 
 - **Magento writes its log to the Logs page.** Each record of Magento's

@@ -23,7 +23,7 @@ standard for untrusted code.
 
 | Recipe | Image | User | Notes |
 |---|---|---|---|
-| `recipes/magento` (2.4.6–2.4.9) | `php-fpm-<sha>` | `1000:1000` (`docker`) | Sudo-less entrypoint and `php` wrapper; `sudo` removed from the user |
+| `recipes/magento` (2.4.6–2.4.9, Mage-OS) | `php-fpm-<sha>` | `1000:1000` (`docker`) | Sudo-less entrypoint and `php` wrapper; `sudo` removed from the user |
 | `recipes/magento` | `nginx-<sha>` | `101:101` (runs as any uid) | `nginxinc/nginx-unprivileged`, listens on 8080 |
 | `recipes/nextjs` (Next.js, GraphCommerce) | `sha-<sha>` | `1001:1001` (`nextjs`) | `node server.js` on 3000 |
 | `recipes/nextjs` | `sha-<sha>-cache-seed` | `1001:1001` | busybox; the seed Job already runs as 1001 |
@@ -62,10 +62,9 @@ Verified locally: the image starts and serves with `--user 1000:1000
 
 ### Scope
 
-- `recipes/mageos-3` and `recipes/laravel` are **unchanged**: they are
-  validated live on their current images, and the change needs a live
-  validation first. Port the same four pieces (the two scripts, the ownership
-  step, nginx-unprivileged) once `recipes/magento` has run live.
+- `recipes/laravel` is **unchanged**: it is validated live on its current
+  image, and the change needs a live validation first. Port the same four
+  pieces (the two scripts, the ownership step, nginx-unprivileged) to it.
 - A project with its own `Dockerfile` decides for itself.
 
 ## What the operator must change to enforce `restricted`
@@ -81,8 +80,8 @@ Verified locally: the image starts and serves with `--user 1000:1000
      1001.
    - Every container: `allowPrivilegeEscalation: false`,
      `capabilities: {drop: [ALL]}`, `seccompProfile: {type: RuntimeDefault}`.
-2. **Know which image a release runs.** Images from `recipes/mageos-3`,
-   `recipes/laravel` or a project's own Dockerfile still run as root. Every
+2. **Know which image a release runs.** Images from `recipes/laravel`
+   or a project's own Dockerfile still run as root. Every
    restricted-ready recipe image carries the label
    `app.deployyy.pod-security=restricted`; the operator can read it from the
    image config when it verifies a tag (one more registry GET next to the

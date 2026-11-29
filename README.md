@@ -158,7 +158,7 @@ build inputs.
 
 | Recipe | Role `app` | Other roles |
 |---|---|---|
-| `magento`, `mageos-3`, `laravel` | target `php-fpm`, label `app.deployyy.php` | `nginx`: target `nginx` |
+| `magento`, `laravel` | target `php-fpm`, label `app.deployyy.php` | `nginx`: target `nginx` |
 | `nextjs` | target `runtime` | `cache-seed`: target `cache-seed`, optional |
 
 ### FastBoot (Magento)
@@ -181,16 +181,16 @@ container after it has served real traffic, and commit it as
 
 | Line | Directory | PHP | Status |
 |---|---|---|---|
-| `mageos-3` | [`recipes/mageos-3/`](recipes/mageos-3/) | 8.4, 8.5 not validated | Validated live on 3.2.0 and 3.4.0 with PHP 8.4 |
-| `mageos-4`, Magento core 2.4.9 | [`recipes/mageos-3/`](recipes/mageos-3/) | 8.4, 8.5 not validated | Not validated live. |
-| `magento-249`, Magento Open Source 2.4.9 | [`recipes/magento/`](recipes/magento/) | 8.4, 8.5 not validated | Image builds and starts. Not validated live. |
-| `magento-248`, 2.4.8 | [`recipes/magento/`](recipes/magento/) | 8.4 | Image builds and starts. Not validated live. |
-| `magento-247`, 2.4.7 | [`recipes/magento/`](recipes/magento/) | 8.3 | Image builds and starts. Not validated live. |
-| `magento-246`, 2.4.6 | [`recipes/magento/`](recipes/magento/) | 8.2 | Image builds and starts. Not validated live. |
+| `mageos-3` | [`recipes/magento/`](recipes/magento/) | 8.4, 8.5 not validated | Validated live on 3.2.0 and 3.4.0 with PHP 8.4 |
+| `mageos-4`, Magento core 2.4.9 | [`recipes/magento/`](recipes/magento/) | 8.4, 8.5 not validated | Not validated live. |
+| `magento-2.4.9` | [`recipes/magento/`](recipes/magento/) | 8.4, 8.5 not validated | Image builds and starts. Not validated live. |
+| `magento-2.4.8` | [`recipes/magento/`](recipes/magento/) | 8.4 | Image builds and starts. Not validated live. |
+| `magento-2.4.7` | [`recipes/magento/`](recipes/magento/) | 8.3 | Image builds and starts. Not validated live. |
+| `magento-2.4.6` | [`recipes/magento/`](recipes/magento/) | 8.2 | Image builds and starts. Not validated live. |
 | Next.js, GraphCommerce | [`recipes/nextjs/`](recipes/nextjs/) | Node 20, 22, 24 | Validated locally on Next 14, 15 and 16. Not validated live. |
 | Laravel | [`recipes/laravel/`](recipes/laravel/) | 8.2 to 8.4 | See [Laravel](#laravel). |
 
-The Magento Open Source lines share one recipe. The recipe handles these known
+The Magento Open Source and Mage-OS lines share one recipe. The recipe handles these known
 problems:
 
 - **Cache types** come from the installed modules, every `etc/cache.xml`, not

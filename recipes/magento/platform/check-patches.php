@@ -27,11 +27,13 @@
  * (`composer patch:list`, `patches_applied` in installed.json) is not proof
  * either: it reported a patched branch install as NEW. So this check looks at
  * the code on disk: a patch is applied when it reverses cleanly
- * (`patch -R --dry-run`) in its target package's install directory.
+ * (`patch -R`) in a copy of the files of its target. The check reverses the
+ * patches of one file one after the other, in the order that works.
  *
  * Target per file: its `extra.patches` declaration (composer.json, or a
  * `patches-file` it names) wins; otherwise the vaimo header (@package, or its
- * aliases @target/@module/@targets). A file that is in a patch folder on purpose
+ * aliases @target/@module/@targets). A `@type bundle` patch targets several
+ * packages. vaimo's `@cwd` and `@level` give the folder and the path level. A file that is in a patch folder on purpose
  * but must not be applied carries `@skip` in its header (vaimo's own flag);
  * vaimo's dev-only patches (`@type dev`) are skipped too, the build installs --no-dev.
  */
@@ -139,16 +141,22 @@ if ($patchBin === '' && $gitBin === '') {
 }
 
 $failures = [];
+$checks = [];
 foreach ($files as $file) {
     $contents = str_replace("\r\n", "\n", (string) file_get_contents($root . '/' . $file));
 
     // vaimo's header: everything before the first ---/+++ line.
     $tags = [];
+    $paths = [];
+    $body = false;
     foreach (explode("\n", $contents) as $line) {
         if (strncmp($line, '--- ', 4) === 0 || strncmp($line, '+++ ', 4) === 0) {
-            break;
-        }
-        if (preg_match('/^@([a-z-]+)\s*(.*)$/i', $line, $m)) {
+            $body = true;
+            $path = explode("\t", substr($line, 4))[0];
+            if ($path !== '/dev/null') {
+                $paths[$path] = true;
+            }
+        } elseif (!$body && preg_match('/^@([a-z-]+)\s*(.*)$/i', $line, $m)) {
             $tags[strtolower($m[1])] = trim($m[2]);
         }
     }
@@ -157,10 +165,12 @@ foreach ($files as $file) {
         echo "patch $file: @skip, not checked\n";
         continue;
     }
-    if (isset($tags['type']) && array_intersect(explode(',', strtolower($tags['type'])), ['dev', 'developer', 'development', 'develop'])) {
+    $types = explode(',', strtolower(str_replace(' ', '', $tags['type'] ?? '')));
+    if (array_intersect($types, ['dev', 'developer', 'development', 'develop'])) {
         echo "patch $file: dev-only, not checked. The build runs composer install --no-dev.\n";
         continue;
     }
+    $bundle = in_array('bundle', $types, true);
 
     $package = $declared[$file] ?? null;
     if ($package === null) {
@@ -171,38 +181,84 @@ foreach ($files as $file) {
             }
         }
     }
+    if ($bundle) {
+        $package = '*';
+    }
     if ($package === null || $package === '') {
         $failures[] = "$file: no target package. Declare it in extra.patches of composer.json.";
         continue;
     }
 
-    $dir = $package === '*' ? realpath($root . '/vendor') : ($installDirs[$package] ?? null);
+    // vaimo's @cwd: the folder that the paths of the patch start from. A bundle targets
+    // several packages, below vendor/ unless @cwd says otherwise.
+    $cwd = strtolower($tags['cwd'] ?? ($package === '*' ? 'vendor' : 'install'));
+    $dir = match (true) {
+        $cwd === 'project' => $root,
+        $cwd === 'vendor' || $package === '*' => realpath($root . '/vendor'),
+        default => $installDirs[$package] ?? null,
+    };
     if (!$dir) {
         $failures[] = "$file: target package $package is not installed. Mage-OS core packages are mage-os/*, not magento/*.";
         continue;
     }
 
-    // Applied = reverses cleanly. -f, not -t: -t would treat a not-yet-applied
-    // patch as "reversed" and dry-run it forward, which also exits 0.
-    $applied = false;
-    foreach ([1, 0, 2] as $level) {
-        $cmd = $patchBin !== ''
-            ? sprintf('%s -R -f -s --dry-run -p%d -i %s', escapeshellarg($patchBin), $level, escapeshellarg($root . '/' . $file))
-            : sprintf('%s apply -R --check -p%d %s', escapeshellarg($gitBin), $level, escapeshellarg($root . '/' . $file));
-        exec(sprintf('cd %s && %s >/dev/null 2>&1', escapeshellarg($dir), $cmd), $out, $code);
-        if ($code === 0) {
-            $applied = true;
-            break;
+    $checks[] = [
+        'file' => $file,
+        'dir' => $dir,
+        'target' => $bundle ? 'its packages' : $package,
+        'package' => $package,
+        'levels' => isset($tags['level']) && ctype_digit($tags['level']) ? [(int) $tags['level']] : [1, 0, 2],
+        'paths' => array_keys($paths),
+    ];
+}
+
+// Applied = reverses cleanly. Patches can change the same file one after the other, so
+// the check reverses them for real in a copy of the files they touch: each round reverses
+// each patch that reverses cleanly now, until no patch is left or no patch reverses.
+// -f, not -t: -t would treat a not-yet-applied patch as "reversed" and apply it forward.
+$scratch = sys_get_temp_dir() . '/check-patches-' . getmypid();
+foreach ($checks as $check) {
+    foreach ($check['levels'] as $level) {
+        foreach ($check['paths'] as $path) {
+            $relative = implode('/', array_slice(explode('/', $path), $level));
+            $source = $check['dir'] . '/' . $relative;
+            if ($relative !== '' && is_file($source) && !is_file($scratch . $source)) {
+                @mkdir(dirname($scratch . $source), 0777, true);
+                copy($source, $scratch . $source);
+            }
         }
     }
-
-    if ($applied) {
-        echo "patch $file: applied to $package\n";
-    } else {
-        $failures[] = isset($declared[$file])
-            ? "$file: declared for $package but not applied. Check that it matches the installed version of $package."
-            : "$file: not applied to $package. Declare it in extra.patches of composer.json.";
+    @mkdir($scratch . $check['dir'], 0777, true);
+}
+$reverse = function (array $check, int $level, bool $dryRun) use ($patchBin, $gitBin, $root, $scratch) {
+    $patch = escapeshellarg($root . '/' . $check['file']);
+    $cmd = $patchBin !== ''
+        ? sprintf('%s -R -f -s --no-backup-if-mismatch %s -p%d -i %s', escapeshellarg($patchBin), $dryRun ? '--dry-run' : '', $level, $patch)
+        : sprintf('%s apply -R %s -p%d %s', escapeshellarg($gitBin), $dryRun ? '--check' : '', $level, $patch);
+    exec(sprintf('cd %s && %s >/dev/null 2>&1', escapeshellarg($scratch . $check['dir']), $cmd), $out, $code);
+    return $code === 0;
+};
+do {
+    $progress = false;
+    foreach ($checks as $i => $check) {
+        foreach ($check['levels'] as $level) {
+            if ($reverse($check, $level, true) && $reverse($check, $level, false)) {
+                echo "patch {$check['file']}: applied to {$check['target']}\n";
+                unset($checks[$i]);
+                $progress = true;
+                break;
+            }
+        }
     }
+} while ($progress && $checks);
+exec('rm -rf ' . escapeshellarg($scratch));
+
+foreach ($checks as $check) {
+    $file = $check['file'];
+    $package = $check['package'];
+    $failures[] = isset($declared[$file])
+        ? "$file: declared for $package but not applied. Check that it matches the installed version of $package."
+        : "$file: not applied to {$check['target']}. Declare it in extra.patches of composer.json.";
 }
 
 if ($failures) {

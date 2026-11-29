@@ -271,13 +271,13 @@ RUN --mount=type=secret,id=build-env,required=false,mode=0444 \
     php -r '$f="app/etc/config.php"; $c=include $f; unset($c["scopes"]); file_put_contents($f,"<?php\nreturn ".var_export($c,true).";\n"); fwrite(STDERR,"build-only scopes stripped\n");'
 
 # OpenTelemetry for PHP-FPM (README, "Traces"): the bundle of .platform/otel-* for PHP
-# 8.2 and later. An application that requires open-telemetry/sdk itself gets none.
+# 8.2 and later. An application with an open-telemetry package of its own gets none.
 COPY --chown=docker:docker .platform/otel-composer.json /tmp/otel/composer.json
 COPY --chown=docker:docker .platform/otel-composer.lock /tmp/otel/composer.lock
 COPY --chown=docker:docker .platform/otel-bootstrap.php /tmp/otel/bootstrap.php
 COPY --chown=docker:docker .platform/otel-magento.php /tmp/otel/hooks.php
 RUN if php -r 'exit(PHP_VERSION_ID >= 80200 ? 0 : 1);' \
-      && ! grep -q '"name": "open-telemetry/sdk"' composer.lock 2>/dev/null; then \
+      && ! grep -q '"name": "open-telemetry/' composer.lock 2>/dev/null; then \
       composer install -d /tmp/otel --no-interaction --no-dev --prefer-dist --optimize-autoloader; \
     else rm -rf /tmp/otel && mkdir /tmp/otel; fi
 

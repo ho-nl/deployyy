@@ -347,8 +347,9 @@ The image installs [`.platform/otel-composer.json`](recipes/magento/platform/ote
 in `/usr/local/lib/deployyy/otel`, and its
 [`otel-bootstrap.php`](recipes/magento/platform/otel-bootstrap.php) runs before each
 request. Its classes load after those of the application, so the application
-keeps its own version of each package. An application that requires
-`open-telemetry/sdk` gets no bundle and configures OpenTelemetry itself.
+keeps its own version of each package. An application with an
+`open-telemetry/*` package of its own gets no bundle and configures
+OpenTelemetry itself.
 
 | Variable | Image value |
 |---|---|

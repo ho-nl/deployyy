@@ -419,8 +419,10 @@ RUN apk upgrade --no-cache
 # The project's nginx files (.platform/nginx/*.conf), checked with the server block.
 RUN --mount=type=bind,source=.platform,target=/tmp/platform \
     mkdir -p /etc/nginx/project.d \
-    && if ls /tmp/platform/nginx/*.conf >/dev/null 2>&1; then cp /tmp/platform/nginx/*.conf /etc/nginx/project.d/; fi \
-    && nginx -t
+    && if ls /tmp/platform/nginx/*.conf >/dev/null 2>&1; then cp /tmp/platform/nginx/*.conf /etc/nginx/project.d/; fi
+# The check runs as the runtime user: as root it leaves /tmp/nginx.pid owned by root, and
+# nginx then cannot start as uid 101.
 USER 101:101
+RUN nginx -t
 COPY --from=builder /tmp/magento/pub /var/www/html/pub
 LABEL app.deployyy.pod-security="restricted"

@@ -34,7 +34,7 @@ jobs:
       # holds the same sendmail-tagged and otel bundle.
       - name: Shared Magento support files have not drifted
         run: |
-          for f in nginx-default.conf sendmail-tagged check-patches.php config-check-off.php; do
+          for f in nginx-default.conf sendmail-tagged check-patches.php platform-module.php; do
             diff -u "recipes/mageos-3/platform/$f" "recipes/magento/platform/$f"
           done
           diff -u recipes/magento/platform/sendmail-tagged recipes/laravel/platform/sendmail-tagged

@@ -16,7 +16,7 @@ for f in recipes/*/platform/*.mjs; do node --check "$f"; done
 `.github/workflows/lint.yml` runs the same checks and fails when a shared
 Magento support file differs between `recipes/mageos-3/platform/` and
 `recipes/magento/platform/` (`nginx-default.conf`, `sendmail-tagged`,
-`check-patches.php`, `config-check-off.php`), or when
+`check-patches.php`, `platform-module.php`), or when
 `recipes/laravel/platform/sendmail-tagged` differs from the Magento copy. Change
 each copy.
 

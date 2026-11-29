@@ -98,13 +98,13 @@ RUN set -eu; \
       sed 's/^/    "/; s/$/",/' /tmp/cache_types.txt; \
       echo "];"; } > app/etc/cache_types.php; \
     echo "Cache types: $(wc -l < /tmp/cache_types.txt), $(tr '\n' ' ' < /tmp/cache_types.txt)"
-# Magento's configuration check off: the module Deployyy_ConfigCheckOff disables the
-# plugin configHash, so web pods of the previous configuration keep serving after
-# app:config:import (README, "Configuration check"). The runtime stage verifies the
-# compiled plugin lists.
+# The module Deployyy_Platform (.platform/platform-module.php): the plugin configHash
+# is off, so web pods of the previous configuration keep serving after
+# app:config:import (README, "Configuration check"), and the log goes to stderr
+# (README, "Logs"). The runtime stage verifies the compiled plugin lists.
 RUN --mount=type=secret,id=build-env,required=false,mode=0444 \
     . /usr/local/lib/deployyy/php-build-env.sh; \
-    php .platform/config-check-off.php install
+    php .platform/platform-module.php install
 # Static content must be deployed for EVERY locale the store views use. The build is
 # DB-less, so Magento cannot discover the locales itself (they live in core_config_data
 # as general/locale/code per store) — they must be listed explicitly (scaffold.py's
@@ -245,6 +245,9 @@ RUN curl -fsSL "https://github.com/axllent/mailpit/releases/download/${MAILPIT_V
     && printf 'sendmail_path = /usr/local/bin/sendmail-tagged -t\n' \
         | tee "/etc/php/${PHP_VERSION}/fpm/conf.d/zz-mailpit-sendmail.ini" \
               "/etc/php/${PHP_VERSION}/cli/conf.d/zz-mailpit-sendmail.ini" > /dev/null
+# PHP-FPM passes each line of a worker to its own stderr up to log_limit bytes. A log
+# line of Deployyy_Platform with a stack trace is longer than the 8192 of the image.
+RUN printf '[global]\nlog_limit = 65536\n' > "/etc/php/${PHP_VERSION}/fpm/pool.d/zz-deployyy-log.conf"
 
 # Unprivileged PHP: the app user owns the files the config step writes (the PHP config,
 # the php.ini links of TEMPLATE_PHP_INI, the locales of LOCALES), and sudo is gone.
@@ -289,7 +292,7 @@ RUN printf '%s\n' '<?php' \
       '}' \
       'echo "auto_prepend_file ran\n";' > /tmp/prepend-check.php \
     && php /tmp/prepend-check.php && rm /tmp/prepend-check.php \
-    && php .platform/config-check-off.php verify
+    && php .platform/platform-module.php verify
 ENTRYPOINT ["/usr/local/bin/deployyy-php-entrypoint.sh"]
 CMD ["php-fpm"]
 

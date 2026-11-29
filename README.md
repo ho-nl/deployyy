@@ -250,7 +250,7 @@ plugin `configHash` (`Magento\Deploy\Model\Plugin\ConfigChangeDetector`, on
 `etc/di.xml`). With it, every page, GraphQL and REST request answers 500 "The
 configuration file has changed" while the configuration in `app/etc` differs
 from the last `app:config:import`. The build adds the module
-`Deployyy_ConfigCheckOff` (`.platform/config-check-off.php`), fails when the
+`Deployyy_Platform` (`.platform/platform-module.php`), fails when the
 plugin still runs in a compiled area, and labels the image
 `app.deployyy.config-check=off`. On that label the platform imports a
 release that changes only configuration while the previous release keeps
@@ -300,6 +300,18 @@ v5 images. Set these variables of the image as Deployyy variables:
 Deployyy refuses the variables of the image that a Deployyy feature replaces,
 such as `CRON_*` and `PHP_FPM_PM_*`: see deployyy-operator
 [`docs/VARIABLES.md`](https://github.com/ho-nl/deployyy-operator/blob/main/docs/VARIABLES.md#php-image-variables).
+
+## Logs
+
+The module `Deployyy_Platform` writes each record of Magento's logger as one
+JSON line to stderr, in place of the files in `var/log`: the Logs page shows
+it. The level is `debug` with `dev/debug/debug_logging`, else `info`. A
+handler of type `Magento\Framework\Logger\Handler\Base`, such as the
+`paypal.log` of a module, writes to stderr too. A handler class of its own,
+such as the cron log of `Magento_Cron`, keeps its file. A project with
+`graycore/magento2-stdlogging` keeps that module.
+
+Laravel writes to stderr with `LOG_CHANNEL=stderr`, a value of the recipe.
 
 ## Traces
 

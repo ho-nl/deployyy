@@ -4,6 +4,17 @@ Changes to Deployyy, newest first. Each feature works in the console at
 [deployyy.com](https://deployyy.com), the API and the MCP tools. Exceptions
 are noted per entry.
 
+## 2026-11-29
+
+### Logs and traces
+
+- **Magento writes its log to the Logs page.** Each record of Magento's
+  logger is one JSON line on stderr in place of a file in `var/log`, with its
+  level. The module `Deployyy_Platform` replaces `Deployyy_ConfigCheckOff`.
+- **Each PHP-FPM request is part of the trace of its request**, with its
+  database and HTTP calls, on Magento, Mage-OS and Laravel. A log line holds
+  the trace id. `OTEL_EXPORTER_OTLP_ENDPOINT` names the receiver.
+
 ## 2026-11-27
 
 ### Logs

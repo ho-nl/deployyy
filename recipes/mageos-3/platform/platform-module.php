@@ -1,17 +1,19 @@
 <?php
-// Disables Magento's configuration check: the plugin `configHash`
-// (Magento\Deploy\Model\Plugin\ConfigChangeDetector, declared on
-// Magento\Framework\App\FrontControllerInterface in the global area of
-// Magento_Deploy's etc/di.xml) that answers every request with "The
-// configuration file has changed" while app/etc's configuration hash differs
-// from the database's. The image is labelled app.deployyy.config-check=off;
-// see the README, "Configuration check".
+// The module Deployyy_Platform: the configuration of Magento that the platform
+// needs (README, "Configuration check" and "Logs").
+//   - The plugin `configHash` (Magento\Deploy\Model\Plugin\ConfigChangeDetector)
+//     is off: it answers each request with "The configuration file has changed"
+//     while the configuration hash of app/etc differs from the database. The
+//     image has the label app.deployyy.config-check=off.
+//   - Each log record of Magento\Framework\Logger\Monolog and of each handler
+//     of type Magento\Framework\Logger\Handler\Base is one JSON line on stderr.
+//     A project with graycore/magento2-stdlogging keeps that module.
 //
-//   php config-check-off.php install  before setup:di:compile, in the project root
-//   php config-check-off.php verify   after it: exits 1 while the plugin runs in any area
+//   php platform-module.php install  before setup:di:compile, in the project root
+//   php platform-module.php verify   after it: exits 1 while configHash runs in any area
 
-const MODULE = 'Deployyy_ConfigCheckOff';
-const MODULE_DIR = 'app/code/Deployyy/ConfigCheckOff';
+const MODULE = 'Deployyy_Platform';
+const MODULE_DIR = 'app/code/Deployyy/Platform';
 const PLUGIN = 'configHash';
 
 function fail(string $message): never
@@ -25,20 +27,20 @@ function install(): void
     $files = [
         'registration.php' => <<<'PHP'
             <?php
-            // Added by the deployyy platform build (.platform/config-check-off.php).
+            // Added by the deployyy platform build (.platform/platform-module.php).
             \Magento\Framework\Component\ComponentRegistrar::register(
                 \Magento\Framework\Component\ComponentRegistrar::MODULE,
-                'Deployyy_ConfigCheckOff',
+                'Deployyy_Platform',
                 __DIR__
             );
 
             PHP,
         'etc/module.xml' => <<<'XML'
             <?xml version="1.0"?>
-            <!-- Added by the deployyy platform build (.platform/config-check-off.php). -->
+            <!-- Added by the deployyy platform build (.platform/platform-module.php). -->
             <config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
                     xsi:noNamespaceSchemaLocation="urn:magento:framework:Module/etc/module.xsd">
-                <module name="Deployyy_ConfigCheckOff">
+                <module name="Deployyy_Platform">
                     <sequence>
                         <module name="Magento_Deploy"/>
                     </sequence>
@@ -50,16 +52,60 @@ function install(): void
         // frontend, adminhtml, graphql and webapi areas inherit it.
         'etc/di.xml' => <<<'XML'
             <?xml version="1.0"?>
-            <!-- Added by the deployyy platform build (.platform/config-check-off.php). -->
+            <!-- Added by the deployyy platform build (.platform/platform-module.php). -->
             <config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
                     xsi:noNamespaceSchemaLocation="urn:magento:framework:ObjectManager/etc/config.xsd">
                 <type name="Magento\Framework\App\FrontControllerInterface">
                     <plugin name="configHash" disabled="true"/>
                 </type>
-            </config>
+            %LOG%</config>
 
             XML,
+        'Log/Stderr.php' => <<<'PHP'
+            <?php
+            // Added by the deployyy platform build (.platform/platform-module.php).
+            namespace Deployyy\Platform\Log;
+
+            use Magento\Framework\App\DeploymentConfig;
+            use Monolog\Formatter\JsonFormatter;
+            use Monolog\Handler\StreamHandler;
+
+            /**
+             * Each log record as one JSON line on stderr, at the level of Magento's own
+             * file log: debug with dev/debug/debug_logging, else info. The first handler
+             * that takes a record ends it, so a record shows once.
+             */
+            class Stderr extends StreamHandler
+            {
+                public function __construct(DeploymentConfig $deploymentConfig)
+                {
+                    $debug = false;
+                    if ($deploymentConfig->isAvailable()) {
+                        $value = $deploymentConfig->get('dev/debug/debug_logging');
+                        $debug = $value === null ? $deploymentConfig->get('MAGE_MODE') !== 'production' : (bool) $value;
+                    }
+                    parent::__construct('php://stderr', $debug ? 'debug' : 'info', false);
+                    $formatter = new JsonFormatter();
+                    $formatter->includeStacktraces(true);
+                    $this->setFormatter($formatter);
+                }
+            }
+
+            PHP,
     ];
+    $log = is_dir('vendor/graycore/magento2-stdlogging') ? '' : <<<'XML'
+            <preference for="Magento\Framework\Logger\Handler\Base" type="Deployyy\Platform\Log\Stderr"/>
+            <type name="Magento\Framework\Logger\Monolog">
+                <arguments>
+                    <argument name="handlers" xsi:type="array">
+                        <item name="system" xsi:type="object">Deployyy\Platform\Log\Stderr</item>
+                        <item name="debug" xsi:type="object">Monolog\Handler\NullHandler</item>
+                    </argument>
+                </arguments>
+            </type>
+
+        XML;
+    $files['etc/di.xml'] = str_replace('%LOG%', $log, $files['etc/di.xml']);
     foreach ($files as $name => $content) {
         $path = MODULE_DIR . '/' . $name;
         if (!is_dir(dirname($path)) && !mkdir(dirname($path), 0755, true)) {
@@ -114,5 +160,5 @@ function verify(string $root): void
 match ($argv[1] ?? '') {
     'install' => install(),
     'verify' => verify($argv[2] ?? getcwd()),
-    default => fail("usage: config-check-off.php install|verify [root]"),
+    default => fail("usage: platform-module.php install|verify [root]"),
 };

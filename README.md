@@ -355,6 +355,7 @@ no bundle and configures OpenTelemetry itself.
 | Variable | Image value |
 |---|---|
 | `OTEL_SERVICE_NAME` | `magento` or `laravel` |
+| `OTEL_TRACES_SAMPLER` | `parentbased_always_off`: PHP-FPM records a request with a sampled `traceparent`, such as each request through the gateway. A health check of the kubelet has none. |
 | `OTEL_EXPORTER_OTLP_TIMEOUT` | `1000` (milliseconds) |
 | `OTEL_PHP_DISABLED_INSTRUMENTATIONS` | none; `pdo,guzzle` turns those off |
 

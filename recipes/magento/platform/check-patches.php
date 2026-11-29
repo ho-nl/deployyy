@@ -123,9 +123,11 @@ if (!$files) {
 // Installed packages: name => install directory.
 $installed = json_decode((string) @file_get_contents($root . '/vendor/composer/installed.json'), true) ?: [];
 $installDirs = [];
+$installVersions = [];
 foreach ($installed['packages'] ?? $installed as $p) {
     if (isset($p['name'], $p['install-path'])) {
         $installDirs[$p['name']] = realpath($root . '/vendor/composer/' . $p['install-path']) ?: null;
+        $installVersions[$p['name']] = $p['version'] ?? '';
     }
 }
 if (isset($composer['name'])) {
@@ -187,6 +189,30 @@ foreach ($files as $file) {
     if ($package === null || $package === '') {
         $failures[] = "$file: no target package. Declare it in extra.patches of composer.json.";
         continue;
+    }
+
+    // vaimo's @version: `<constraint>` for the target package, or `<package>:<constraint>`.
+    // vaimo skips a patch whose constraint the installed version does not meet, such as the
+    // patch of another Magento line in a shared patch folder.
+    if (!empty($tags['version'])) {
+        [$versionPackage, $constraint] = preg_match('#^([a-z0-9_.-]+/[a-z0-9_.-]+):(.+)$#i', $tags['version'], $m)
+            ? [$m[1], trim($m[2])]
+            : [$package, $tags['version']];
+        if (!isset($installVersions[$versionPackage])) {
+            $failures[] = "$file: @version names $versionPackage, which is not installed. Mage-OS core packages are mage-os/*, not magento/*.";
+            continue;
+        }
+        if (!class_exists(\Composer\Semver\Semver::class) && is_file($root . '/vendor/autoload.php')) {
+            require_once $root . '/vendor/autoload.php';
+        }
+        $installedVersion = $installVersions[$versionPackage];
+        $matches = class_exists(\Composer\Semver\Semver::class)
+            ? \Composer\Semver\Semver::satisfies($installedVersion, $constraint)
+            : $installedVersion === $constraint;
+        if (!$matches) {
+            echo "patch $file: @version $versionPackage:$constraint, installed $installedVersion, not checked\n";
+            continue;
+        }
     }
 
     // vaimo's @cwd: the folder that the paths of the patch start from. A bundle targets

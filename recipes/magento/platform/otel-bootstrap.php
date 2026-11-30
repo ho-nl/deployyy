@@ -56,8 +56,17 @@ use OpenTelemetry\Context\Context;
     $loader->addClassMap(require __DIR__ . '/vendor/composer/autoload_classmap.php');
     spl_autoload_register([$loader, 'loadClass'], true, false);
 
+    // The end of the span, the call stacks and the profile of the request run after its
+    // response: after each shutdown function of the application, such as the page of a
+    // fatal error, and before the export of the spans, which the SDK puts last.
+    $telemetry = null;
+    register_shutdown_function(static function () use (&$telemetry): void {
+        if ($telemetry !== null) {
+            register_shutdown_function($telemetry);
+        }
+    });
     $started = false;
-    \OpenTelemetry\Instrumentation\hook(ClassLoader::class, 'register', post: static function () use (&$started, $profiler, $wall, $wallStart): void {
+    \OpenTelemetry\Instrumentation\hook(ClassLoader::class, 'register', post: static function () use (&$started, &$telemetry, $profiler, $wall, $wallStart): void {
         if ($started) {
             return;
         }
@@ -102,8 +111,9 @@ use OpenTelemetry\Context\Context;
         if (is_file(__DIR__ . '/hooks.php')) {
             (require __DIR__ . '/hooks.php')($span, $method);
         }
-        register_shutdown_function(static function () use ($span, $scope, $profiler, $method, $wall, $wallStart): void {
+        $telemetry = static function () use ($span, $scope, $profiler, $method, $wall, $wallStart): void {
             $status = http_response_code() ?: 200;
+            fastcgi_finish_request();
             $span->setAttribute('http.response.status_code', $status);
             if ($status >= 500) {
                 $span->setStatus(StatusCode::STATUS_ERROR);
@@ -242,9 +252,9 @@ use OpenTelemetry\Context\Context;
                     'labels' => array_map(static fn ($name, $value) => ['name' => $name, 'value' => $value], array_keys($labels), $labels),
                     'samples' => [['rawProfile' => base64_encode($pprof), 'ID' => $spanId]],
                 ]]]),
-                'timeout' => 0.25,
+                'timeout' => 1,
                 'ignore_errors' => true,
             ]]));
-        });
+        };
     });
 })();

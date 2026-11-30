@@ -141,24 +141,20 @@ func logsCommand() *cobra.Command {
 	return command
 }
 
-// Prints each line of the scope that matches the filter, oldest first, and returns the ID of the scope and the cursor after the newest line.
+// Prints each line of the scope that matches the filter, oldest first, and prints each page when it arrives. `last` and `before` read the pages from the oldest line after `since`, and the edges of each page are newest first. Returns the ID of the scope and the cursor after the newest line.
 func printLogPages(ctx context.Context, name, field, arguments, variables string, values map[string]any, print func(json.RawMessage) error) (string, string, error) {
-	document := fmt.Sprintf(`query (%s, $filter: LogFilter, $after: String) {
+	document := fmt.Sprintf(`query (%s, $filter: LogFilter, $before: String) {
   scope: %s(%s) {
     id
-    allLogs(first: 1000, after: $after, filter: $filter) {
+    allLogs(last: 1000, before: $before, filter: $filter) {
       liveCursor
       edges { cursor node { %s } }
-      pageInfo { hasNextPage endCursor }
+      pageInfo { hasPreviousPage startCursor }
     }
   }
 }`, variables, field, arguments, logLineFields)
-	var pages [][]logEdge
 	id, live := "", ""
-	for after := ""; ; {
-		if after != "" {
-			values["after"] = after
-		}
+	for {
 		read, err := query[struct {
 			Scope *struct {
 				ID      string
@@ -166,8 +162,8 @@ func printLogPages(ctx context.Context, name, field, arguments, variables string
 					LiveCursor string
 					Edges      []logEdge
 					PageInfo   struct {
-						HasNextPage bool
-						EndCursor   string
+						HasPreviousPage bool
+						StartCursor     string
 					}
 				}
 			}
@@ -178,24 +174,19 @@ func printLogPages(ctx context.Context, name, field, arguments, variables string
 		if read.Scope == nil {
 			return "", "", fmt.Errorf("No %s %s", field, name)
 		}
-		if id == "" {
-			id, live = read.Scope.ID, read.Scope.AllLogs.LiveCursor
-		}
-		pages = append(pages, read.Scope.AllLogs.Edges)
-		if !read.Scope.AllLogs.PageInfo.HasNextPage {
-			break
-		}
-		after = read.Scope.AllLogs.PageInfo.EndCursor
-	}
-	// The API returns the newest line first.
-	for page := len(pages) - 1; page >= 0; page-- {
-		for edge := len(pages[page]) - 1; edge >= 0; edge-- {
-			if err := print(pages[page][edge].Node); err != nil {
+		// Each page reads up to the newest line, so --follow starts after the newest line of the last page.
+		id, live = read.Scope.ID, read.Scope.AllLogs.LiveCursor
+		edges := read.Scope.AllLogs.Edges
+		for edge := len(edges) - 1; edge >= 0; edge-- {
+			if err := print(edges[edge].Node); err != nil {
 				return "", "", err
 			}
 		}
+		if !read.Scope.AllLogs.PageInfo.HasPreviousPage {
+			return id, live, nil
+		}
+		values["before"] = read.Scope.AllLogs.PageInfo.StartCursor
 	}
-	return id, live, nil
 }
 
 // Prints the new lines of the scope after cursor until Ctrl-C or the end of the stream. A RESET or a STREAM_REOPEN of the API starts the stream again after the last line.

@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/zip"
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -707,10 +708,10 @@ func TestLogsPrintsEachPageThenFollows(t *testing.T) {
 		switch {
 		case strings.Contains(fmt.Sprint(request.Variables["filter"]), "refused"):
 			fmt.Fprint(w, `{"errors":[{"message":"The pattern refused is too broad"}]}`)
-		case strings.Contains(request.Query, "scope: team(slug: $team)") && request.Variables["after"] == nil:
-			fmt.Fprintf(w, `{"data":{"scope":{"id":"gid://deployyy/Team/acme","allLogs":{"liveCursor":"live-1","edges":[{"cursor":"c3","node":%s},{"cursor":"c2","node":%s}],"pageInfo":{"hasNextPage":true,"endCursor":"c2"}}}}}`, line("10:03", "ERROR", "third"), line("10:02", "WARNING", "second"))
-		case strings.Contains(request.Query, "scope: team(slug: $team)") && request.Variables["after"] == "c2":
-			fmt.Fprintf(w, `{"data":{"scope":{"id":"gid://deployyy/Team/acme","allLogs":{"liveCursor":"ignored","edges":[{"cursor":"c1","node":%s}],"pageInfo":{"hasNextPage":false,"endCursor":"c1"}}}}}`, line("10:01", "CRITICAL", "first"))
+		case strings.Contains(request.Query, "scope: team(slug: $team)") && strings.Contains(request.Query, "last: 1000, before: $before") && request.Variables["before"] == nil:
+			fmt.Fprintf(w, `{"data":{"scope":{"id":"gid://deployyy/Team/acme","allLogs":{"liveCursor":"live-0","edges":[{"cursor":"c2","node":%s},{"cursor":"c1","node":%s}],"pageInfo":{"hasPreviousPage":true,"startCursor":"c2"}}}}}`, line("10:02", "WARNING", "second"), line("10:01", "CRITICAL", "first"))
+		case strings.Contains(request.Query, "scope: team(slug: $team)") && request.Variables["before"] == "c2":
+			fmt.Fprintf(w, `{"data":{"scope":{"id":"gid://deployyy/Team/acme","allLogs":{"liveCursor":"live-1","edges":[{"cursor":"c3","node":%s}],"pageInfo":{"hasPreviousPage":false,"startCursor":"c3"}}}}}`, line("10:03", "ERROR", "third"))
 		case strings.Contains(request.Query, "logUpdates"):
 			subscriptions++
 			w.Header().Set("Content-Type", "text/event-stream")
@@ -781,5 +782,50 @@ func TestLogsPrintsEachPageThenFollows(t *testing.T) {
 		if _, err := run(t, "", args...); err == nil {
 			t.Errorf("%v: no error", args)
 		}
+	}
+}
+
+func TestLogsPrintsTheFirstPageBeforeTheNextPageArrives(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("DEPLOYYY_TOKEN", "token")
+	firstLine := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct{ Variables map[string]any }
+		json.NewDecoder(r.Body).Decode(&request)
+		node := func(text string) string {
+			return fmt.Sprintf(`{"at":"10:00","level":"INFO","service":"web","text":%q,"environment":null}`, text)
+		}
+		if request.Variables["before"] == nil {
+			fmt.Fprintf(w, `{"data":{"scope":{"id":"gid://deployyy/Environment/main","allLogs":{"liveCursor":"live","edges":[{"cursor":"c1","node":%s}],"pageInfo":{"hasPreviousPage":true,"startCursor":"c1"}}}}}`, node("oldest"))
+			return
+		}
+		select {
+		case <-firstLine:
+		case <-time.After(5 * time.Second):
+			t.Error("the CLI asked for the second page before it printed the first page")
+		}
+		fmt.Fprintf(w, `{"data":{"scope":{"id":"gid://deployyy/Environment/main","allLogs":{"liveCursor":"ignored","edges":[{"cursor":"c2","node":%s}],"pageInfo":{"hasPreviousPage":false,"startCursor":"c2"}}}}}`, node("newest"))
+	}))
+	defer server.Close()
+	t.Setenv("DEPLOYYY_API", server.URL)
+
+	stdout := os.Stdout
+	defer func() { os.Stdout = stdout }()
+	outRead, outWrite, _ := os.Pipe()
+	os.Stdout = outWrite
+	done := make(chan error)
+	go func() {
+		root := rootCommand()
+		root.SetArgs([]string{"logs", "acme/shop/magento/main"})
+		err := root.ExecuteContext(context.Background())
+		outWrite.Close()
+		done <- err
+	}()
+	lines := bufio.NewReader(outRead)
+	first, _ := lines.ReadString('\n')
+	close(firstLine)
+	rest, _ := io.ReadAll(lines)
+	if err := <-done; err != nil || first != "10:00 INFO     web oldest\n" || string(rest) != "10:00 INFO     web newest\n" {
+		t.Errorf("logs: %v, first %q, rest %q", err, first, rest)
 	}
 }

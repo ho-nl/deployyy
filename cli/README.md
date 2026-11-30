@@ -61,7 +61,7 @@
    deployyy logs acme/shop --except-level debug,info --except-service database
    ```
 
-   Each line holds the time, the level, the environment below the scope, the source and the text, oldest first. `-f` prints each new line until Ctrl-C.
+   Each line holds the time, the level, the environment below the scope, the source and the text, oldest first. The CLI prints each page of 1,000 lines when the page arrives. `-f` prints each new line until Ctrl-C.
 
    | Option | Use |
    | --- | --- |

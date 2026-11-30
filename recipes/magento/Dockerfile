@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1.7
+# syntax=docker/dockerfile:1.19
 # PLATFORM BUILD RECIPE — Magento Open Source 2.4.6, 2.4.7, 2.4.8 and 2.4.9
 # (lines magento-2.4.6 … magento-2.4.9) and Mage-OS 3 and 4 (lines mageos-3,
 # mageos-4; Magento core 2.4.9). The hosted build (deployyy-operator
@@ -367,7 +367,15 @@ RUN set -eux; \
     gpasswd -d docker sudo || true; \
     rm -f /etc/sudoers.d/*; \
     su docker -s /bin/bash -c /usr/local/bin/deployyy-php-entrypoint.sh
-COPY --from=builder --chown=docker:docker /tmp/magento /var/www/html
+# The tree arrives in layers. The packages of composer.lock keep their layer
+# between commits, so a server with the previous build downloads only the
+# code, the generated code and the static files.
+COPY --from=builder --chown=docker:docker --exclude=composer --exclude=autoload.php /tmp/magento/vendor /var/www/html/vendor
+COPY --from=builder --chown=docker:docker --exclude=vendor --exclude=generated --exclude=pub/static /tmp/magento /var/www/html
+COPY --from=builder --chown=docker:docker /tmp/magento/vendor/composer /var/www/html/vendor/composer
+COPY --from=builder --chown=docker:docker /tmp/magento/vendor/autoload.php /var/www/html/vendor/autoload.php
+COPY --from=builder --chown=docker:docker /tmp/magento/generated /var/www/html/generated
+COPY --from=builder --chown=docker:docker /tmp/magento/pub/static /var/www/html/pub/static
 WORKDIR /var/www/html
 COPY --chown=docker:docker .platform/env.php /var/www/html/app/etc/env.php
 # This env.php sets the host-derived values as CONFIG__ variables, outside the
@@ -431,5 +439,6 @@ RUN --mount=type=bind,source=.platform,target=/tmp/platform \
 # nginx then cannot start as uid 101.
 USER 101:101
 RUN nginx -t
-COPY --from=builder /tmp/magento/pub /var/www/html/pub
+COPY --from=builder --exclude=static /tmp/magento/pub /var/www/html/pub
+COPY --from=builder /tmp/magento/pub/static /var/www/html/pub/static
 LABEL app.deployyy.pod-security="restricted"

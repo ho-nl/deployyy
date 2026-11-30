@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1.19
 # PLATFORM BUILD RECIPE — Laravel (any PHP 8.2–8.4 project). The hosted build
 # (deployyy-operator internal/build) overlays it into a project checkout
 # UNLESS the project ships its own Dockerfile (a repo-local Dockerfile wins
@@ -121,7 +122,13 @@ RUN curl -fsSL "https://github.com/axllent/mailpit/releases/download/${MAILPIT_V
         | tee "/etc/php/${PHP_VERSION}/fpm/conf.d/zz-mailpit-sendmail.ini" \
               "/etc/php/${PHP_VERSION}/cli/conf.d/zz-mailpit-sendmail.ini" > /dev/null
 USER docker
-COPY --from=builder --chown=docker:docker /tmp/app /var/www/html
+# The tree arrives in layers. The packages of composer.lock keep their layer
+# between commits, so a server with the previous build downloads only the
+# code and the files that composer and npm write.
+COPY --from=builder --chown=docker:docker --exclude=composer --exclude=autoload.php /tmp/app/vendor /var/www/html/vendor
+COPY --from=builder --chown=docker:docker --exclude=vendor /tmp/app /var/www/html
+COPY --from=builder --chown=docker:docker /tmp/app/vendor/composer /var/www/html/vendor/composer
+COPY --from=builder --chown=docker:docker /tmp/app/vendor/autoload.php /var/www/html/vendor/autoload.php
 WORKDIR /var/www/html
 # Writable runtime directories: the container filesystem is per pod, and
 # everything that must outlive one goes to Redis, the database or S3.

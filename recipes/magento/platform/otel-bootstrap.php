@@ -152,7 +152,10 @@ use OpenTelemetry\Context\Context;
                 $pprof .= $bytes(6, (string) $s);
             }
             $namespace = trim((string) @file_get_contents('/var/run/secrets/kubernetes.io/serviceaccount/namespace'));
-            $labels = ['__name__' => 'process_cpu', 'service_name' => $namespace . '/php-requests', 'namespace' => $namespace, 'pod' => gethostname()];
+            // trace_id selects the profile of one request in a dashboard panel, whose span
+            // selector takes no variable.
+            $labels = ['__name__' => 'process_cpu', 'service_name' => $namespace . '/php-requests', 'namespace' => $namespace, 'pod' => gethostname(),
+                'trace_id' => $span->getContext()->getTraceId()];
             @file_get_contents(rtrim((string) getenv('PYROSCOPE_SERVER_ADDRESS'), '/') . '/push.v1.PusherService/Push', false, stream_context_create(['http' => [
                 'method' => 'POST',
                 'header' => "Content-Type: application/json\r\n",

@@ -366,7 +366,7 @@ traced PHP-FPM request every 10 ms. At the end of the request,
 [`otel-bootstrap.php`](recipes/magento/platform/otel-bootstrap.php) sends the
 samples as a `process_cpu` profile to `PYROSCOPE_SERVER_ADDRESS`, a value of the
 recipe, with the label `span_id` on each sample and the series labels
-`service_name` (`<namespace>/php-requests`), `namespace` and `pod`. The request
+`service_name` (`<namespace>/php-requests`), `namespace`, `pod` and `trace_id`. The request
 span holds `pyroscope.profile.id`, so Grafana shows the flame graph of that
 request in the details of the span. A request with less than 10 ms of CPU time
 has no profile. Leave the variable empty to send no profiles.

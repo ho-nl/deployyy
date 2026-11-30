@@ -8,6 +8,9 @@ are noted per entry.
 
 ### Profiles
 
+- **A traced PHP request of 200 ms or longer stores its call stacks over
+  time on its span** (`deployyy.frames`), each millisecond of the wall clock,
+  for the performance view of the request in the console.
 - **Each traced PHP request of a Magento, Mage-OS or Laravel image has its own
   CPU profile.** Excimer samples the request, PHP sends the profile to
   `PYROSCOPE_SERVER_ADDRESS`, and Grafana shows the flame graph of the request

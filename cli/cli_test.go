@@ -705,6 +705,8 @@ func TestLogsPrintsEachPageThenFollows(t *testing.T) {
 		json.NewDecoder(r.Body).Decode(&request)
 		filters = append(filters, request.Variables["filter"])
 		switch {
+		case strings.Contains(fmt.Sprint(request.Variables["filter"]), "refused"):
+			fmt.Fprint(w, `{"errors":[{"message":"The pattern refused is too broad"}]}`)
 		case strings.Contains(request.Query, "scope: team(slug: $team)") && request.Variables["after"] == nil:
 			fmt.Fprintf(w, `{"data":{"scope":{"id":"gid://deployyy/Team/acme","allLogs":{"liveCursor":"live-1","edges":[{"cursor":"c3","node":%s},{"cursor":"c2","node":%s}],"pageInfo":{"hasNextPage":true,"endCursor":"c2"}}}}}`, line("10:03", "ERROR", "third"), line("10:02", "WARNING", "second"))
 		case strings.Contains(request.Query, "scope: team(slug: $team)") && request.Variables["after"] == "c2":
@@ -756,7 +758,26 @@ func TestLogsPrintsEachPageThenFollows(t *testing.T) {
 		t.Errorf("since filter %s", filter)
 	}
 
-	for _, args := range [][]string{{"logs", "acme/shop/magento/main/extra"}, {"logs", "acme//magento"}, {"logs", "acme", "--level", "loud"}, {"logs", "acme", "--since", "yesterday"}} {
+	filters = nil
+	_, err = run(t, "", "logs", "acme", "--grep", "SQLSTATE", "--grep", "(?i)deadlock", "--grep-v", "GET /health", "-i", "--except-level", "debug,warn", "--except-service", "database", "--except-service", "redis", "--level", "error", "--service", "magento-web")
+	if filter, _ := json.Marshal(filters[0]); err != nil || string(filter) != `{"exceptLevels":["DEBUG","WARNING"],"exceptPatterns":["(?i)GET /health"],"exceptServices":["database","redis"],"levels":["ERROR"],"patterns":["(?i)SQLSTATE","(?i)deadlock"],"services":["magento-web"]}` {
+		t.Errorf("pattern filter: %v, %s", err, filter)
+	}
+	filters = nil
+	_, err = run(t, "", "logs", "acme", "--grep", "a,b", "--grep-v", "c")
+	if filter, _ := json.Marshal(filters[0]); err != nil || string(filter) != `{"exceptPatterns":["c"],"patterns":["a,b"]}` {
+		t.Errorf("comma pattern: %v, %s", err, filter)
+	}
+
+	filters = nil
+	if _, err := run(t, "", "logs", "acme", "--grep-v", "SQLSTATE[23000"); err == nil || !strings.Contains(err.Error(), `Pattern "SQLSTATE[23000" is not a valid RE2 expression`) || len(filters) != 0 {
+		t.Errorf("bad pattern: %v, %d requests", err, len(filters))
+	}
+	if _, err := run(t, "", "logs", "acme", "--grep", "refused"); err == nil || err.Error() != "The pattern refused is too broad" {
+		t.Errorf("refused pattern: %v", err)
+	}
+
+	for _, args := range [][]string{{"logs", "acme/shop/magento/main/extra"}, {"logs", "acme//magento"}, {"logs", "acme", "--level", "loud"}, {"logs", "acme", "--except-level", "loud"}, {"logs", "acme", "--since", "yesterday"}} {
 		if _, err := run(t, "", args...); err == nil {
 			t.Errorf("%v: no error", args)
 		}

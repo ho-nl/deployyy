@@ -57,6 +57,8 @@
    ```bash
    deployyy logs acme/shop/magento/main --level error,critical --since 24h
    deployyy logs acme/shop --service magento-web --search SQLSTATE -f
+   deployyy logs acme/shop --grep 'SQLSTATE\[(23000|40001)\]' --grep deadlock -i --grep-v 'GET /health'
+   deployyy logs acme/shop --except-level debug,info --except-service database
    ```
 
    Each line holds the time, the level, the environment below the scope, the source and the text, oldest first. `-f` prints each new line until Ctrl-C.
@@ -65,7 +67,12 @@
    | --- | --- |
    | `--level error,warning` | The levels: `debug`, `info`, `warning`, `error`, `critical` and `unknown`. Without the option, each level. |
    | `--service magento-web` | A source, such as a process or a service. Repeat the option for more sources. |
+   | `--except-level debug,info` | The levels to leave out. |
+   | `--except-service database` | A source to leave out. Repeat the option for more sources. |
    | `--search SQLSTATE` | The text that each line holds. |
+   | `--grep 'SQLSTATE\[23000\]'` | An [RE2](https://github.com/google/re2/wiki/Syntax) regular expression. Each line matches at least one `--grep`. |
+   | `--grep-v 'GET /health'` | An RE2 regular expression of the lines to leave out. Each line matches no `--grep-v`. |
+   | `-i` | Ignores case in `--grep` and `--grep-v`. `(?i)` at the start of one expression ignores case in that expression only. |
    | `--since 24h` | The start, as a duration or an RFC 3339 time. Without the option, one hour ago. |
    | `--json` | Prints each line as one JSON object. |
 

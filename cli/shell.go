@@ -201,11 +201,13 @@ func shellCommand() *cobra.Command {
 				select {
 				case <-ctx.Done():
 					// A stopped wait cancels the shell, so no copy starts later.
-					if _, err := query[struct{}](context.WithoutCancel(ctx), `mutation ($input: EnvironmentChangeActionInput!) {
-  environmentChangeCancel(input: $input) {
-    changeId
+					if _, err := query[struct{}](context.WithoutCancel(ctx), `mutation ($input: ChangeCancelInput!) {
+  changeCancel(input: $input) {
+    change {
+      id
+    }
   }
-}`, map[string]any{"input": map[string]any{"environmentId": environment.ID, "changeId": change}}); err != nil {
+}`, map[string]any{"input": map[string]any{"id": change}}); err != nil {
 						return err
 					}
 					return ctx.Err()

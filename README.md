@@ -372,6 +372,13 @@ span holds `pyroscope.profile.id`, so Grafana shows the flame graph of that
 request in the details of the span. A request with less than 10 ms of CPU time
 has no profile. Leave the variable empty to send no profiles.
 
+A second Excimer profiler samples the call stack of each traced request each
+millisecond of the wall clock. A request of 200 ms or longer stores the result
+on its span as `deployyy.frames`: the functions over time, with a block
+`Waiting` for the time that PHP spends in a blocking call, such as a database
+query or an HTTP call. The performance view of a request in the console draws
+these frames.
+
 ## Unprivileged images
 
 Images from `recipes/magento` and `recipes/nextjs` run as a non-root user,

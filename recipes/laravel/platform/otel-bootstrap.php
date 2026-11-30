@@ -33,6 +33,16 @@ use OpenTelemetry\Context\Context;
         $profiler->setPeriod(0.01);
         $profiler->start();
     }
+    // The call stacks of the request over time, a sample of the wall clock each
+    // millisecond, for the performance view of the request (README, "Profiles").
+    $wall = null;
+    $wallStart = microtime(true);
+    if (extension_loaded('excimer')) {
+        $wall = new \ExcimerProfiler();
+        $wall->setEventType(EXCIMER_REAL);
+        $wall->setPeriod(0.001);
+        $wall->start();
+    }
     if (!class_exists(ClassLoader::class, false)) {
         require __DIR__ . '/vendor/composer/ClassLoader.php';
     }
@@ -47,7 +57,7 @@ use OpenTelemetry\Context\Context;
     spl_autoload_register([$loader, 'loadClass'], true, false);
 
     $started = false;
-    \OpenTelemetry\Instrumentation\hook(ClassLoader::class, 'register', post: static function () use (&$started, $profiler): void {
+    \OpenTelemetry\Instrumentation\hook(ClassLoader::class, 'register', post: static function () use (&$started, $profiler, $wall, $wallStart): void {
         if ($started) {
             return;
         }
@@ -92,11 +102,81 @@ use OpenTelemetry\Context\Context;
         if (is_file(__DIR__ . '/hooks.php')) {
             (require __DIR__ . '/hooks.php')($span, $method);
         }
-        register_shutdown_function(static function () use ($span, $scope, $profiler, $method): void {
+        register_shutdown_function(static function () use ($span, $scope, $profiler, $method, $wall, $wallStart): void {
             $status = http_response_code() ?: 200;
             $span->setAttribute('http.response.status_code', $status);
             if ($status >= 500) {
                 $span->setStatus(StatusCode::STATUS_ERROR);
+            }
+            // deployyy.frames: the blocks of the call stacks over time of a request of 200 ms
+            // or longer. A block is a function at a depth from a start to an end, in tenths of
+            // a millisecond from the start of the request. A sample that counts more than one
+            // tick ends a wait in a blocking call, and its stack is the stack after the call
+            // returned: the wait is a block Waiting below the callers that the samples before
+            // and after the wait share. At most 5,000 blocks, the longest.
+            $requestStart = $_SERVER['REQUEST_TIME_FLOAT'] ?? $wallStart;
+            if ($wall !== null) {
+                $wall->stop();
+                if (microtime(true) - $requestStart >= 0.2) {
+                    $period = 0.001;
+                    $offset = $wallStart - $requestStart;
+                    $blocks = [];
+                    $open = [];
+                    $close = static function (int $from) use (&$open, &$blocks): void {
+                        for ($depth = count($open) - 1; $depth >= $from; $depth--) {
+                            $blocks[] = $open[$depth];
+                        }
+                        array_splice($open, $from);
+                    };
+                    $add = static function (array $stack, float $start, float $end) use (&$open, $close, $period): void {
+                        foreach ($stack as $depth => $name) {
+                            if (isset($open[$depth]) && $open[$depth][3] === $name && $open[$depth][2] >= $start - 2 * $period) {
+                                $open[$depth][2] = $end;
+                                continue;
+                            }
+                            $close($depth);
+                            $open[$depth] = [$depth, $start, $end, $name];
+                        }
+                        $close(count($stack));
+                    };
+                    $previous = [];
+                    foreach ($wall->getLog() as $entry) {
+                        $end = $offset + $entry->getTimestamp();
+                        $ticks = $entry->getEventCount();
+                        $stack = array_map(
+                            static fn (array $frame): string => isset($frame['function'])
+                                ? (isset($frame['class']) ? $frame['class'] . '::' : '') . $frame['function']
+                                : basename($frame['file'] ?? ''),
+                            array_reverse($entry->getTrace())
+                        );
+                        if ($ticks > 1) {
+                            // The function of the sample before the wait can have returned before it.
+                            $shared = [];
+                            foreach (array_slice($stack, 0, max(0, count($previous) - 1)) as $depth => $name) {
+                                if (($previous[$depth] ?? null) !== $name) {
+                                    break;
+                                }
+                                $shared[] = $name;
+                            }
+                            $waitStart = $end - $ticks * $period;
+                            $add($shared, $waitStart, $end - $period);
+                            $blocks[] = [count($shared), $waitStart, $end - $period, 'Waiting'];
+                        }
+                        $add($stack, $end - $period, $end);
+                        $previous = $stack;
+                    }
+                    $close(0);
+                    usort($blocks, static fn (array $a, array $b): int => ($b[2] - $b[1]) <=> ($a[2] - $a[1]));
+                    $names = [];
+                    $flat = [];
+                    foreach (array_slice($blocks, 0, 5000) as [$depth, $start, $end, $name]) {
+                        $index = $names[$name] ??= count($names);
+                        array_push($flat, $depth, (int) round($start * 10000), (int) round(($end - $start) * 10000), $index);
+                    }
+                    if ($flat !== []) {
+                        $span->setAttribute('deployyy.frames', json_encode(['names' => array_keys($names), 'blocks' => $flat]));
+                    }
+                }
             }
             $collapsed = '';
             if ($profiler !== null) {

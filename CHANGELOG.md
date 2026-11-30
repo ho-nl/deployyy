@@ -8,6 +8,9 @@ are noted per entry.
 
 ### Profiles
 
+- **A traced PHP request gets its response before PHP sends its span and its
+  profile.** The visitor of a Magento or Laravel page waited 240 to 440 ms
+  for the export after the page was ready.
 - **A traced PHP request of 200 ms or longer stores its call stacks over
   time on its span** (`deployyy.frames`), each millisecond of the wall clock,
   for the performance view of the request in the console.

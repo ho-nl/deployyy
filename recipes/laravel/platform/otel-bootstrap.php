@@ -92,7 +92,7 @@ use OpenTelemetry\Context\Context;
         if (is_file(__DIR__ . '/hooks.php')) {
             (require __DIR__ . '/hooks.php')($span, $method);
         }
-        register_shutdown_function(static function () use ($span, $scope, $profiler): void {
+        register_shutdown_function(static function () use ($span, $scope, $profiler, $method): void {
             $status = http_response_code() ?: 200;
             $span->setAttribute('http.response.status_code', $status);
             if ($status >= 500) {
@@ -152,10 +152,9 @@ use OpenTelemetry\Context\Context;
                 $pprof .= $bytes(6, (string) $s);
             }
             $namespace = trim((string) @file_get_contents('/var/run/secrets/kubernetes.io/serviceaccount/namespace'));
-            // trace_id selects the profile of one request in a dashboard panel, whose span
-            // selector takes no variable.
+            // route is the group of the request: the name of its span, such as GET graphql ProductPage2.
             $labels = ['__name__' => 'process_cpu', 'service_name' => $namespace . '/php-requests', 'namespace' => $namespace, 'pod' => gethostname(),
-                'trace_id' => $span->getContext()->getTraceId()];
+                'route' => $span instanceof \OpenTelemetry\SDK\Trace\ReadableSpanInterface ? $span->getName() : $method];
             @file_get_contents(rtrim((string) getenv('PYROSCOPE_SERVER_ADDRESS'), '/') . '/push.v1.PusherService/Push', false, stream_context_create(['http' => [
                 'method' => 'POST',
                 'header' => "Content-Type: application/json\r\n",

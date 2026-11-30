@@ -4,6 +4,7 @@
 // application, so the application keeps its own versions of shared packages.
 // The SDK and the instrumentations start when the application registers its
 // composer autoloader, with the server span of the request from its traceparent.
+// Excimer samples the CPU time of the request for its profile.
 declare(strict_types=1);
 
 use Composer\Autoload\ClassLoader;
@@ -23,6 +24,15 @@ use OpenTelemetry\Context\Context;
         || !(hexdec($flags[1]) & 1)) {
         return;
     }
+    // The CPU samples of the request, labelled with its server span, go to
+    // PYROSCOPE_SERVER_ADDRESS (README, "Profiles").
+    $profiler = null;
+    if (extension_loaded('excimer') && getenv('PYROSCOPE_SERVER_ADDRESS')) {
+        $profiler = new \ExcimerProfiler();
+        $profiler->setEventType(EXCIMER_CPU);
+        $profiler->setPeriod(0.01);
+        $profiler->start();
+    }
     if (!class_exists(ClassLoader::class, false)) {
         require __DIR__ . '/vendor/composer/ClassLoader.php';
     }
@@ -37,7 +47,7 @@ use OpenTelemetry\Context\Context;
     spl_autoload_register([$loader, 'loadClass'], true, false);
 
     $started = false;
-    \OpenTelemetry\Instrumentation\hook(ClassLoader::class, 'register', post: static function () use (&$started): void {
+    \OpenTelemetry\Instrumentation\hook(ClassLoader::class, 'register', post: static function () use (&$started, $profiler): void {
         if ($started) {
             return;
         }
@@ -82,14 +92,77 @@ use OpenTelemetry\Context\Context;
         if (is_file(__DIR__ . '/hooks.php')) {
             (require __DIR__ . '/hooks.php')($span, $method);
         }
-        register_shutdown_function(static function () use ($span, $scope): void {
+        register_shutdown_function(static function () use ($span, $scope, $profiler): void {
             $status = http_response_code() ?: 200;
             $span->setAttribute('http.response.status_code', $status);
             if ($status >= 500) {
                 $span->setStatus(StatusCode::STATUS_ERROR);
             }
+            $collapsed = '';
+            if ($profiler !== null) {
+                $profiler->stop();
+                $collapsed = $profiler->getLog()->formatCollapsed();
+            }
+            $spanId = $span->getContext()->getSpanId();
+            if ($collapsed !== '') {
+                $span->setAttribute('pyroscope.profile.id', $spanId);
+            }
             $scope->detach();
             $span->end();
+            if ($collapsed === '') {
+                return;
+            }
+            // A pprof profile of process_cpu, each sample with the label span_id, as the
+            // span profiles of the Pyroscope SDKs.
+            $varint = static function (int $v): string {
+                $s = '';
+                while ($v >= 0x80) {
+                    $s .= chr(($v & 0x7f) | 0x80);
+                    $v >>= 7;
+                }
+                return $s . chr($v);
+            };
+            $bytes = static fn (int $field, string $payload): string => $varint($field << 3 | 2) . $varint(strlen($payload)) . $payload;
+            $int = static fn (int $field, int $value): string => $varint($field << 3) . $varint($value);
+            $strings = ['' => 0];
+            $str = static function (string $s) use (&$strings): int {
+                return $strings[$s] ??= count($strings);
+            };
+            $period = 10_000_000;
+            $label = $bytes(3, $int(1, $str('span_id')) . $int(2, $str($spanId)));
+            $functions = [];
+            $pprof = $bytes(1, $int(1, $str('cpu')) . $int(2, $str('nanoseconds')));
+            foreach (explode("\n", trim($collapsed)) as $line) {
+                if (!preg_match('/^(.*) (\d+)$/', $line, $m)) {
+                    continue;
+                }
+                $locations = '';
+                foreach (array_reverse(explode(';', $m[1])) as $frame) {
+                    $locations .= $varint($functions[$frame] ??= count($functions) + 1);
+                }
+                $pprof .= $bytes(2, $bytes(1, $locations) . $bytes(2, $varint((int) $m[2] * $period)) . $label);
+            }
+            foreach ($functions as $name => $id) {
+                $pprof .= $bytes(4, $int(1, $id) . $bytes(4, $int(1, $id))) . $bytes(5, $int(1, $id) . $int(2, $str($name)));
+            }
+            $pprof .= $int(9, (int) (($_SERVER['REQUEST_TIME_FLOAT'] ?? microtime(true)) * 1e9))
+                . $int(10, (int) ((microtime(true) - ($_SERVER['REQUEST_TIME_FLOAT'] ?? microtime(true))) * 1e9))
+                . $bytes(11, $int(1, $str('cpu')) . $int(2, $str('nanoseconds'))) . $int(12, $period);
+            foreach (array_keys($strings) as $s) {
+                $pprof .= $bytes(6, (string) $s);
+            }
+            $namespace = trim((string) @file_get_contents('/var/run/secrets/kubernetes.io/serviceaccount/namespace'));
+            $labels = ['__name__' => 'process_cpu', 'service_name' => $namespace . '/php-requests', 'namespace' => $namespace, 'pod' => gethostname()];
+            @file_get_contents(rtrim((string) getenv('PYROSCOPE_SERVER_ADDRESS'), '/') . '/push.v1.PusherService/Push', false, stream_context_create(['http' => [
+                'method' => 'POST',
+                'header' => "Content-Type: application/json\r\n",
+                'content' => json_encode(['series' => [[
+                    'labels' => array_map(static fn ($name, $value) => ['name' => $name, 'value' => $value], array_keys($labels), $labels),
+                    'samples' => [['rawProfile' => base64_encode($pprof), 'ID' => $spanId]],
+                ]]]),
+                'timeout' => 1,
+                'ignore_errors' => true,
+            ]]));
         });
     });
 })();

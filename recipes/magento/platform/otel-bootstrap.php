@@ -160,7 +160,7 @@ use OpenTelemetry\Context\Context;
                     'labels' => array_map(static fn ($name, $value) => ['name' => $name, 'value' => $value], array_keys($labels), $labels),
                     'samples' => [['rawProfile' => base64_encode($pprof), 'ID' => $spanId]],
                 ]]]),
-                'timeout' => 1,
+                'timeout' => 0.25,
                 'ignore_errors' => true,
             ]]));
         });

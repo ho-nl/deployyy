@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -46,8 +47,8 @@ type logEdge struct {
 }
 
 func logsCommand() *cobra.Command {
-	var follow, asJSON bool
-	var levels, services []string
+	var follow, asJSON, ignoreCase bool
+	var levels, exceptLevels, services, exceptServices, patterns, exceptPatterns []string
 	var search, since string
 	command := &cobra.Command{
 		Use:   "logs <team>[/<project>[/<app>[/<branch>]]]",
@@ -55,6 +56,8 @@ func logsCommand() *cobra.Command {
 		Long:  "Prints the log lines, oldest first: the time, the level, the environment below the scope, the source and the text. Without --since, the lines of the last hour. With --follow, the command prints each new line until Ctrl-C.",
 		Example: `  deployyy logs acme/shop/magento/main --level error,critical
   deployyy logs acme/shop --since 24h --search "SQLSTATE" --service magento-web
+  deployyy logs acme/shop --grep 'SQLSTATE\[(23000|40001)\]' --grep 'Deadlock' -i
+  deployyy logs acme/shop --except-level debug,info --except-service database --grep-v 'GET /health'
   deployyy logs acme/shop/magento/main -f --json`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
@@ -63,21 +66,40 @@ func logsCommand() *cobra.Command {
 				return errors.New("Name the scope as <team>, <team>/<project>, <team>/<project>/<app> or <team>/<project>/<app>/<branch>")
 			}
 			filter := map[string]any{}
-			var picked []string
-			for _, level := range levels {
-				if level = strings.ToUpper(strings.TrimSpace(level)); level == "WARN" {
-					level = "WARNING"
+			for field, values := range map[string][]string{"levels": levels, "exceptLevels": exceptLevels} {
+				var picked []string
+				for _, level := range values {
+					if level = strings.ToUpper(strings.TrimSpace(level)); level == "WARN" {
+						level = "WARNING"
+					}
+					if !slices.Contains(logLevels, level) {
+						return fmt.Errorf("Level %q is unknown. Use debug, info, warning, error, critical or unknown", level)
+					}
+					picked = append(picked, level)
 				}
-				if !slices.Contains(logLevels, level) {
-					return fmt.Errorf("Level %q is unknown. Use debug, info, warning, error, critical or unknown", level)
+				if len(picked) > 0 {
+					filter[field] = picked
 				}
-				picked = append(picked, level)
 			}
-			if len(picked) > 0 {
-				filter["levels"] = picked
+			for field, values := range map[string][]string{"patterns": patterns, "exceptPatterns": exceptPatterns} {
+				var picked []string
+				for _, pattern := range values {
+					if ignoreCase && !strings.HasPrefix(pattern, "(?i)") {
+						pattern = "(?i)" + pattern
+					}
+					if _, err := regexp.Compile(pattern); err != nil {
+						return fmt.Errorf("Pattern %q is not a valid RE2 expression: %v", pattern, err)
+					}
+					picked = append(picked, pattern)
+				}
+				if len(picked) > 0 {
+					filter[field] = picked
+				}
 			}
-			if len(services) > 0 {
-				filter["services"] = services
+			for field, values := range map[string][]string{"services": services, "exceptServices": exceptServices} {
+				if len(values) > 0 {
+					filter[field] = values
+				}
 			}
 			if search != "" {
 				filter["search"] = search
@@ -108,7 +130,12 @@ func logsCommand() *cobra.Command {
 	command.Flags().BoolVarP(&follow, "follow", "f", false, "print each new line until Ctrl-C")
 	command.Flags().StringSliceVar(&levels, "level", nil, "the levels to print, such as error,warning; without the option, each level")
 	command.Flags().StringArrayVar(&services, "service", nil, "a source to print, such as magento-web or database; repeat the option for more sources")
+	command.Flags().StringSliceVar(&exceptLevels, "except-level", nil, "the levels to leave out, such as debug,info")
+	command.Flags().StringArrayVar(&exceptServices, "except-service", nil, "a source to leave out, such as database; repeat the option for more sources")
 	command.Flags().StringVar(&search, "search", "", "the text that each line holds")
+	command.Flags().StringArrayVar(&patterns, "grep", nil, "an RE2 regular expression of the lines to print; repeat the option for more expressions, and a line matches one of them")
+	command.Flags().StringArrayVar(&exceptPatterns, "grep-v", nil, "an RE2 regular expression of the lines to leave out; repeat the option for more expressions")
+	command.Flags().BoolVarP(&ignoreCase, "ignore-case", "i", false, "ignore case in --grep and --grep-v")
 	command.Flags().StringVar(&since, "since", "", "the start of the lines, as a duration such as 24h or an RFC 3339 time; without the option, one hour ago")
 	command.Flags().BoolVar(&asJSON, "json", false, "print each line as one JSON object")
 	return command

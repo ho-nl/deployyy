@@ -161,8 +161,9 @@ use OpenTelemetry\Context\Context;
                         );
                         if ($ticks > 1) {
                             // The function of the sample before the wait can have returned before it.
+                            // The script itself, at depth 0, returns only at the end.
                             $shared = [];
-                            foreach (array_slice($stack, 0, max(0, count($previous) - 1)) as $depth => $name) {
+                            foreach (array_slice($stack, 0, max(1, count($previous) - 1)) as $depth => $name) {
                                 if (($previous[$depth] ?? null) !== $name) {
                                     break;
                                 }

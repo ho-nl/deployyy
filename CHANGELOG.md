@@ -4,6 +4,15 @@ Changes to Deployyy, newest first. Each feature works in the console at
 [deployyy.com](https://deployyy.com), the API and the MCP tools. Exceptions
 are noted per entry.
 
+## 2026-11-30
+
+### Profiles
+
+- **Each traced PHP request of a Magento, Mage-OS or Laravel image has its own
+  CPU profile.** Excimer samples the request, PHP sends the profile to
+  `PYROSCOPE_SERVER_ADDRESS`, and Grafana shows the flame graph of the request
+  in the details of its span.
+
 ## 2026-11-29
 
 ### Builds

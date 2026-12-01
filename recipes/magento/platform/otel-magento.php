@@ -85,7 +85,7 @@ return static function (SpanInterface $root, string $method): void {
                 $lines = [];
                 foreach (debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 52) as $frame) {
                     $file = $frame['file'] ?? '';
-                    if ($file === __FILE__ || str_starts_with($frame['class'] ?? '', 'OpenTelemetry\\')) {
+                    if ($file === __FILE__ || ($file === '' && str_contains($frame['function'], '{closure')) || str_starts_with($frame['class'] ?? '', 'OpenTelemetry\\')) {
                         continue;
                     }
                     $call = ($frame['class'] ?? '') . ($frame['type'] ?? '') . $frame['function'];

@@ -694,7 +694,7 @@ func TestLogsPrintsEachPageThenFollows(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("DEPLOYYY_TOKEN", "token")
 	line := func(at, level, text string) string {
-		return fmt.Sprintf(`{"at":%q,"level":%q,"service":"magento-web","text":%q,"environment":{"branch":"main","app":{"slug":"magento","project":{"slug":"shop"}}}}`, at, level, text)
+		return fmt.Sprintf(`{"at":%q,"level":%q,"source":"magento-web","text":%q,"environment":{"branch":"main","app":{"slug":"magento","project":{"slug":"shop"}}}}`, at, level, text)
 	}
 	var filters []any
 	subscriptions := 0
@@ -733,7 +733,7 @@ func TestLogsPrintsEachPageThenFollows(t *testing.T) {
 	defer server.Close()
 	t.Setenv("DEPLOYYY_API", server.URL)
 
-	output, err := run(t, "", "logs", "acme", "--level", "error,warn", "--level", "critical", "--since", "2h", "--search", "SQLSTATE", "--service", "magento-web", "-f")
+	output, err := run(t, "", "logs", "acme", "--level", "error,warn", "--level", "critical", "--since", "2h", "--search", "SQLSTATE", "--source", "magento-web", "-f")
 	want := "10:01 CRITICAL shop/magento/main magento-web first\n" +
 		"10:02 WARNING  shop/magento/main magento-web second\n" +
 		"10:03 ERROR    shop/magento/main magento-web third\n" +
@@ -743,7 +743,7 @@ func TestLogsPrintsEachPageThenFollows(t *testing.T) {
 		t.Fatalf("logs: %v, output %q", err, output)
 	}
 	filter, _ := json.Marshal(filters[0])
-	if string(filter) != `{"lastSeconds":7200,"levels":["ERROR","WARNING","CRITICAL"],"search":"SQLSTATE","services":["magento-web"]}` {
+	if string(filter) != `{"lastSeconds":7200,"levels":["ERROR","WARNING","CRITICAL"],"search":"SQLSTATE","sources":["magento-web"]}` {
 		t.Errorf("filter %s", filter)
 	}
 	if subscriptions != 2 {
@@ -760,8 +760,8 @@ func TestLogsPrintsEachPageThenFollows(t *testing.T) {
 	}
 
 	filters = nil
-	_, err = run(t, "", "logs", "acme", "--grep", "SQLSTATE", "--grep", "(?i)deadlock", "--grep-v", "GET /health", "-i", "--except-level", "debug,warn", "--except-service", "database", "--except-service", "redis", "--level", "error", "--service", "magento-web")
-	if filter, _ := json.Marshal(filters[0]); err != nil || string(filter) != `{"exceptLevels":["DEBUG","WARNING"],"exceptPatterns":["(?i)GET /health"],"exceptServices":["database","redis"],"levels":["ERROR"],"patterns":["(?i)SQLSTATE","(?i)deadlock"],"services":["magento-web"]}` {
+	_, err = run(t, "", "logs", "acme", "--grep", "SQLSTATE", "--grep", "(?i)deadlock", "--grep-v", "GET /health", "-i", "--except-level", "debug,warn", "--except-source", "database", "--except-source", "redis", "--level", "error", "--source", "magento-web")
+	if filter, _ := json.Marshal(filters[0]); err != nil || string(filter) != `{"exceptLevels":["DEBUG","WARNING"],"exceptPatterns":["(?i)GET /health"],"exceptSources":["database","redis"],"levels":["ERROR"],"patterns":["(?i)SQLSTATE","(?i)deadlock"],"sources":["magento-web"]}` {
 		t.Errorf("pattern filter: %v, %s", err, filter)
 	}
 	filters = nil
@@ -793,7 +793,7 @@ func TestLogsPrintsTheFirstPageBeforeTheNextPageArrives(t *testing.T) {
 		var request struct{ Variables map[string]any }
 		json.NewDecoder(r.Body).Decode(&request)
 		node := func(text string) string {
-			return fmt.Sprintf(`{"at":"10:00","level":"INFO","service":"web","text":%q,"environment":null}`, text)
+			return fmt.Sprintf(`{"at":"10:00","level":"INFO","source":"web","text":%q,"environment":null}`, text)
 		}
 		if request.Variables["before"] == nil {
 			fmt.Fprintf(w, `{"data":{"scope":{"id":"gid://deployyy/Environment/main","allLogs":{"liveCursor":"live","edges":[{"cursor":"c1","node":%s}],"pageInfo":{"hasPreviousPage":true,"startCursor":"c1"}}}}}`, node("oldest"))

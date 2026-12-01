@@ -29,12 +29,12 @@ var logScopes = []struct{ field, arguments, variables string }{
 	{"environment", "team: $team, project: $project, app: $app, branch: $branch", "$team: String!, $project: String!, $app: String!, $branch: String!"},
 }
 
-const logLineFields = `at level service text fields { name value } environment { branch app { slug project { slug } } }`
+const logLineFields = `at level source text fields { name value } environment { branch app { slug project { slug } } }`
 
 type logLine struct {
-	At, Level, Service, Text string
-	Fields                   []struct{ Name, Value string }
-	Environment              *struct {
+	At, Level, Source, Text string
+	Fields                  []struct{ Name, Value string }
+	Environment             *struct {
 		Branch string
 		App    struct {
 			Slug    string
@@ -50,16 +50,16 @@ type logEdge struct {
 
 func logsCommand() *cobra.Command {
 	var follow, asJSON, ignoreCase bool
-	var levels, exceptLevels, services, exceptServices, patterns, exceptPatterns []string
+	var levels, exceptLevels, sources, exceptSources, patterns, exceptPatterns []string
 	var search, since string
 	command := &cobra.Command{
 		Use:   "logs <team>[/<project>[/<app>[/<branch>]]]",
 		Short: "Print the log lines of an environment, or of each environment below a team, a project or an app",
 		Long:  "Prints the log lines, oldest first: the time, the level, the environment below the scope, the source, the text and the fields of a JSON line as name=value. Without --since, the lines of the last hour. With --follow, the command prints each new line until Ctrl-C.",
 		Example: `  deployyy logs acme/shop/magento/main --level error,critical
-  deployyy logs acme/shop --since 24h --search "SQLSTATE" --service magento-web
+  deployyy logs acme/shop --since 24h --search "SQLSTATE" --source magento-web
   deployyy logs acme/shop --grep 'SQLSTATE\[(23000|40001)\]' --grep 'Deadlock' -i
-  deployyy logs acme/shop --except-level debug,info --except-service database --grep-v 'GET /health'
+  deployyy logs acme/shop --except-level debug,info --except-source database --grep-v 'GET /health'
   deployyy logs acme/shop/magento/main -f --json`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
@@ -98,7 +98,7 @@ func logsCommand() *cobra.Command {
 					filter[field] = picked
 				}
 			}
-			for field, values := range map[string][]string{"services": services, "exceptServices": exceptServices} {
+			for field, values := range map[string][]string{"sources": sources, "exceptSources": exceptSources} {
 				if len(values) > 0 {
 					filter[field] = values
 				}
@@ -131,9 +131,9 @@ func logsCommand() *cobra.Command {
 	}
 	command.Flags().BoolVarP(&follow, "follow", "f", false, "print each new line until Ctrl-C")
 	command.Flags().StringSliceVar(&levels, "level", nil, "the levels to print, such as error,warning; without the option, each level")
-	command.Flags().StringArrayVar(&services, "service", nil, "a source to print, such as magento-web or database; repeat the option for more sources")
+	command.Flags().StringArrayVar(&sources, "source", nil, "a source to print, such as magento-web or database; repeat the option for more sources")
 	command.Flags().StringSliceVar(&exceptLevels, "except-level", nil, "the levels to leave out, such as debug,info")
-	command.Flags().StringArrayVar(&exceptServices, "except-service", nil, "a source to leave out, such as database; repeat the option for more sources")
+	command.Flags().StringArrayVar(&exceptSources, "except-source", nil, "a source to leave out, such as database; repeat the option for more sources")
 	command.Flags().StringVar(&search, "search", "", "the text that each line holds")
 	command.Flags().StringArrayVar(&patterns, "grep", nil, "an RE2 regular expression of the lines to print; repeat the option for more expressions, and a line matches one of them")
 	command.Flags().StringArrayVar(&exceptPatterns, "grep-v", nil, "an RE2 regular expression of the lines to leave out; repeat the option for more expressions")
@@ -287,7 +287,7 @@ func logPrinter(depth int, asJSON, colour bool) func(json.RawMessage) error {
 		if line.Environment != nil && depth < 4 {
 			parts = append(parts, strings.Join([]string{line.Environment.App.Project.Slug, line.Environment.App.Slug, line.Environment.Branch}[depth-1:], "/"))
 		}
-		parts = append(parts, line.Service, line.Text)
+		parts = append(parts, line.Source, line.Text)
 		for _, field := range line.Fields {
 			value := field.Value
 			if strings.ContainsAny(value, " \t\n\"=") {

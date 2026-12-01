@@ -56,9 +56,9 @@
 
    ```bash
    deployyy logs acme/shop/magento/main --level error,critical --since 24h
-   deployyy logs acme/shop --service magento-web --search SQLSTATE -f
+   deployyy logs acme/shop --source magento-web --search SQLSTATE -f
    deployyy logs acme/shop --grep 'SQLSTATE\[(23000|40001)\]' --grep deadlock -i --grep-v 'GET /health'
-   deployyy logs acme/shop --except-level debug,info --except-service database
+   deployyy logs acme/shop --except-level debug,info --except-source database
    ```
 
    Each line holds the time, the level, the environment below the scope, the source and the text, oldest first. A JSON line prints its message as the text, and its other keys as `name=value`. The CLI prints each page of 1,000 lines when the page arrives. `-f` prints each new line until Ctrl-C.
@@ -66,9 +66,9 @@
    | Option | Use |
    | --- | --- |
    | `--level error,warning` | The levels: `debug`, `info`, `warning`, `error`, `critical` and `unknown`. Without the option, each level. |
-   | `--service magento-web` | A source, such as a process or a service. Repeat the option for more sources. |
+   | `--source magento-web` | A source, such as a process or a service. Repeat the option for more sources. |
    | `--except-level debug,info` | The levels to leave out. |
-   | `--except-service database` | A source to leave out. Repeat the option for more sources. |
+   | `--except-source database` | A source to leave out. Repeat the option for more sources. |
    | `--search SQLSTATE` | The text that each line holds. |
    | `--grep 'SQLSTATE\[23000\]'` | An [RE2](https://github.com/google/re2/wiki/Syntax) regular expression. Each line matches at least one `--grep`. |
    | `--grep-v 'GET /health'` | An RE2 regular expression of the lines to leave out. Each line matches no `--grep-v`. |

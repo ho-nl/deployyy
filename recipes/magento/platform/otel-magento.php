@@ -71,10 +71,28 @@ return static function (SpanInterface $root, string $method): void {
             'db.query.text' => substr($query, 0, 2048),
         ])];
     };
-    $statementEnd = static function ($object, array $params, $result, ?Throwable $exception) use ($close, $clock, &$sql, &$times): void {
+    // A statement of 1 ms or longer keeps the calls of the app that led to it,
+    // at most 50 statements of 50 calls each, within the trace size of Tempo.
+    $stacks = 0;
+    $statementEnd = static function ($object, array $params, $result, ?Throwable $exception) use ($close, $clock, &$sql, &$times, &$stacks): void {
         [$start, $open] = array_pop($sql) ?? [null, null];
         if ($start !== null) {
-            $times['sql'] = ($times['sql'] ?? 0) + $clock->now() - $start;
+            $duration = $clock->now() - $start;
+            $times['sql'] = ($times['sql'] ?? 0) + $duration;
+            if ($open !== null && $duration >= 1_000_000 && $stacks < 50) {
+                $stacks++;
+                $base = defined('BP') ? BP . '/' : '';
+                $lines = [];
+                foreach (debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 52) as $frame) {
+                    $file = $frame['file'] ?? '';
+                    if ($file === __FILE__ || ($file === '' && str_contains($frame['function'], '{closure')) || str_starts_with($frame['class'] ?? '', 'OpenTelemetry\\')) {
+                        continue;
+                    }
+                    $call = ($frame['class'] ?? '') . ($frame['type'] ?? '') . $frame['function'];
+                    $lines[] = $file === '' ? $call : sprintf('%s at %s:%d', $call, str_replace($base, '', $file), $frame['line'] ?? 0);
+                }
+                $open[0]->setAttribute('code.stacktrace', implode("\n", array_slice($lines, 0, 50)));
+            }
         }
         $close($open, $exception);
     };

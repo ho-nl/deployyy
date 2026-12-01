@@ -10,6 +10,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,10 +29,11 @@ var logScopes = []struct{ field, arguments, variables string }{
 	{"environment", "team: $team, project: $project, app: $app, branch: $branch", "$team: String!, $project: String!, $app: String!, $branch: String!"},
 }
 
-const logLineFields = `at level service text environment { branch app { slug project { slug } } }`
+const logLineFields = `at level service text fields { name value } environment { branch app { slug project { slug } } }`
 
 type logLine struct {
 	At, Level, Service, Text string
+	Fields                   []struct{ Name, Value string }
 	Environment              *struct {
 		Branch string
 		App    struct {
@@ -53,7 +55,7 @@ func logsCommand() *cobra.Command {
 	command := &cobra.Command{
 		Use:   "logs <team>[/<project>[/<app>[/<branch>]]]",
 		Short: "Print the log lines of an environment, or of each environment below a team, a project or an app",
-		Long:  "Prints the log lines, oldest first: the time, the level, the environment below the scope, the source and the text. Without --since, the lines of the last hour. With --follow, the command prints each new line until Ctrl-C.",
+		Long:  "Prints the log lines, oldest first: the time, the level, the environment below the scope, the source, the text and the fields of a JSON line as name=value. Without --since, the lines of the last hour. With --follow, the command prints each new line until Ctrl-C.",
 		Example: `  deployyy logs acme/shop/magento/main --level error,critical
   deployyy logs acme/shop --since 24h --search "SQLSTATE" --service magento-web
   deployyy logs acme/shop --grep 'SQLSTATE\[(23000|40001)\]' --grep 'Deadlock' -i
@@ -259,7 +261,7 @@ func followLogs(ctx context.Context, id, cursor string, filter map[string]any, p
 	}
 }
 
-// Returns the printer of one line of a scope with depth parts: one JSON object, or the time, the level, the environment below the scope, the source and the text.
+// Returns the printer of one line of a scope with depth parts: one JSON object, or the time, the level, the environment below the scope, the source, the text and the fields as name=value.
 func logPrinter(depth int, asJSON, colour bool) func(json.RawMessage) error {
 	return func(node json.RawMessage) error {
 		if asJSON {
@@ -285,7 +287,15 @@ func logPrinter(depth int, asJSON, colour bool) func(json.RawMessage) error {
 		if line.Environment != nil && depth < 4 {
 			parts = append(parts, strings.Join([]string{line.Environment.App.Project.Slug, line.Environment.App.Slug, line.Environment.Branch}[depth-1:], "/"))
 		}
-		_, err := io.WriteString(os.Stdout, strings.Join(append(parts, line.Service, line.Text), " ")+"\n")
+		parts = append(parts, line.Service, line.Text)
+		for _, field := range line.Fields {
+			value := field.Value
+			if strings.ContainsAny(value, " \t\n\"=") {
+				value = strconv.Quote(value)
+			}
+			parts = append(parts, field.Name+"="+value)
+		}
+		_, err := io.WriteString(os.Stdout, strings.Join(parts, " ")+"\n")
 		return err
 	}
 }

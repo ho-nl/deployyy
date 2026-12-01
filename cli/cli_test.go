@@ -725,7 +725,7 @@ func TestLogsPrintsEachPageThenFollows(t *testing.T) {
 			if request.Variables["after"] != "live-3" {
 				t.Errorf("reopened after %v", request.Variables["after"])
 			}
-			fmt.Fprintf(w, "event: next\ndata: {\"data\":{\"logUpdates\":{\"type\":\"DATA\",\"cursor\":\"live-4\",\"edges\":[{\"cursor\":\"c5\",\"node\":%s}]}}}\n\nevent: complete\ndata:\n\n", line("10:05", "INFO", "fifth"))
+			fmt.Fprintf(w, "event: next\ndata: {\"data\":{\"logUpdates\":{\"type\":\"DATA\",\"cursor\":\"live-4\",\"edges\":[{\"cursor\":\"c5\",\"node\":%s}]}}}\n\nevent: complete\ndata:\n\n", strings.Replace(line("10:05", "INFO", "fifth"), `"text":"fifth"`, `"text":"fifth","fields":[{"name":"logger","value":"cnpg"},{"name":"stacktrace","value":"a.go:1\nb.go:2"}]`, 1))
 		default:
 			t.Errorf("unexpected query %s", request.Query)
 		}
@@ -738,7 +738,7 @@ func TestLogsPrintsEachPageThenFollows(t *testing.T) {
 		"10:02 WARNING  shop/magento/main magento-web second\n" +
 		"10:03 ERROR    shop/magento/main magento-web third\n" +
 		"10:04 ERROR    shop/magento/main magento-web fourth\n" +
-		"10:05 INFO     shop/magento/main magento-web fifth\n"
+		"10:05 INFO     shop/magento/main magento-web fifth logger=cnpg stacktrace=\"a.go:1\\nb.go:2\"\n"
 	if err != nil || output != want {
 		t.Fatalf("logs: %v, output %q", err, output)
 	}

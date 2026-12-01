@@ -113,15 +113,16 @@
    deployyy database import backup.sql.gz --environment acme/shop/laravel/preview-1 --into-running
    ```
 
-   A local file goes to the folder `imports` of the Files area first. Any other argument names a stored file by its path in the Files area, such as `imports/backup.sql.gz`. The CLI prints each step of the import and exits with 1 when the import fails. An import that waits for an approval prints the command that approves it.
+   A local file goes to the folder `imports` of the Files area first. Any other argument names a stored file by its path in the Files area, such as `imports/backup.sql.gz`. The CLI imports into the database service of the environment, prints each step of the import and exits with 1 when the import fails. When the import asks for the values of the imported data, the CLI sends each `-v` value that the import asks for, and asks for each other value on the terminal. An import that waits for an approval prints the command that approves it.
 
    | Option | Use |
    | --- | --- |
    | `--into-running` | Loads into the running database server. Each database of the file is replaced, and each other database stays. A snapshot of the database disk before the load is the rollback. Without the option, the import fills a new database server and switches to it. |
    | `--database shop_9999` | The database that a file without database names loads into. Without the option, the main database of the app. |
-   | `--no-backup` | Loads without the backup before the load. Nothing undoes the import then. |
+   | `--no-snapshot` | Loads without the snapshot of the database disk before the load. Nothing undoes the import then. |
    | `--freeze` | Stops the processes and shows the maintenance page while the data moves. |
-   | `-v APP_KEY=base64:…` | A variable of the imported data, such as the key that encrypts it. |
+   | `-v APP_KEY=base64:…` | A value of the imported data, such as the key that encrypts it. |
+   | `--service db` | The database service of an environment with more than one. |
 
 ## Updates
 

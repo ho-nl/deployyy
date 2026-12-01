@@ -427,15 +427,15 @@ func TestFilesUploadResumes(t *testing.T) {
 	}
 }
 
-// An import into the running database uploads a local file, names the choice, and follows the change until it ends.
+// An import into the running database uploads a local file, names the choice, answers the INPUT step with the -v values, and follows the change until it ends.
 func TestDatabaseImportIntoTheRunningDatabase(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("DEPLOYYY_TOKEN", "token")
 	pollEvery = time.Millisecond
 	local := filepath.Join(t.TempDir(), "shop_9999.sql.gz")
 	os.WriteFile(local, []byte("dump"), 0o600)
-	var session, created map[string]any
-	refused, polls := 0, 0
+	var created, answered map[string]any
+	polls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
 			Query     string
@@ -444,30 +444,28 @@ func TestDatabaseImportIntoTheRunningDatabase(t *testing.T) {
 		json.NewDecoder(r.Body).Decode(&request)
 		switch {
 		case strings.Contains(request.Query, "environments(filter"):
-			io.WriteString(w, `{"data":{"viewer":{"teams":{"nodes":[{"projects":{"nodes":[{"id":"project-1","apps":{"nodes":[{"environments":{"nodes":[{"id":"environment-1","level":"PREVIEW","status":{"services":[{"kind":"CACHE","engine":"redis-7"},{"kind":"DATABASE","engine":"percona-8.0.36"}]}}]}}]}}]}}]}}}}`)
+			io.WriteString(w, `{"data":{"viewer":{"teams":{"nodes":[{"projects":{"nodes":[{"id":"project-1","apps":{"nodes":[{"environments":{"nodes":[{"id":"environment-1","level":"PREVIEW","status":{"services":[{"kind":"CACHE","name":"redis"},{"kind":"DATABASE","name":"db"}]}}]}}]}}]}}]}}}}`)
 		case strings.Contains(request.Query, "projectFileUploadStart"):
 			if name := request.Variables["input"].(map[string]any)["fileName"]; name != "imports/shop_9999.sql.gz" {
 				t.Errorf("file name %v", name)
 			}
 			io.WriteString(w, `{"data":{"projectFileUploadStart":{"file":{"id":"file-1","status":{"phase":"Ready"}}}}}`)
-		case strings.Contains(request.Query, "environmentDatabaseImportSessionCreate"):
-			session = request.Variables["input"].(map[string]any)
-			io.WriteString(w, `{"data":{"environmentDatabaseImportSessionCreate":{"session":{"metadata":{"namespace":"shop-preview-1","name":"import-1"}}}}}`)
-		case strings.Contains(request.Query, "environmentDatabaseImportCreate"):
-			if refused == 0 {
-				refused++
-				io.WriteString(w, `{"errors":[{"message":"Select a stored archive for this environment first."}]}`)
-				return
-			}
+		case strings.Contains(request.Query, "databaseImport(input"):
 			created = request.Variables["input"].(map[string]any)
-			io.WriteString(w, `{"data":{"environmentDatabaseImportCreate":{"change":{"id":"gid://deployyy/DatabaseImport/shop-preview-1/database-import-1"}}}}`)
+			io.WriteString(w, `{"data":{"databaseImport":{"change":{"id":"gid://deployyy/DatabaseImport/shop-preview-1/database-import-1"}}}}`)
+		case strings.Contains(request.Query, "changeAnswer"):
+			answered = request.Variables["input"].(map[string]any)
+			io.WriteString(w, `{"data":{"changeAnswer":{"clientMutationId":null}}}`)
 		case strings.Contains(request.Query, "on DatabaseImport"):
 			polls++
-			phase, message := "RUNNING", "Loading 2 databases"
-			if polls > 2 {
+			phase, message, input := "RUNNING", "Values of the imported data required", `{"kind":"INPUT","startedAt":"2026-12-01T10:00:00Z","finishedAt":null,"activity":null,"input":{"fields":[],"variables":[{"name":"APP_KEY","label":"App key","saved":null}]}}`
+			if answered != nil {
+				message, input = "Loading 2 databases", `{"kind":"INPUT","startedAt":"2026-12-01T10:00:00Z","finishedAt":"2026-12-01T10:01:00Z","activity":null,"input":null}`
+			}
+			if polls > 3 {
 				phase, message = "SUCCEEDED", "The file is loaded into the running database of preview-1."
 			}
-			fmt.Fprintf(w, `{"data":{"node":{"status":{"phase":%q,"message":%q,"noticed":[{"key":"backup","value":"before-import-1"}],"steps":[{"progress":{"done":50,"of":100,"unit":"rows"}}]},"actions":{"command":{"allowed":false}}}}}`, phase, message)
+			fmt.Fprintf(w, `{"data":{"node":{"status":{"phase":%q,"message":%q,"steps":[%s,{"kind":"MYSQL_MARIADB_MIGRATION","startedAt":null,"finishedAt":null,"activity":{"done":50,"of":100,"unit":"rows"},"input":null}]},"actions":{"command":{"allowed":false},"answer":{"allowed":%t}}}}}`, phase, message, input, answered == nil)
 		default:
 			t.Errorf("unexpected query %s", request.Query)
 		}
@@ -475,15 +473,24 @@ func TestDatabaseImportIntoTheRunningDatabase(t *testing.T) {
 	defer server.Close()
 	t.Setenv("DEPLOYYY_API", server.URL)
 
-	output, err := run(t, "", "database", "import", local, "--environment", "acme/shop/laravel/preview-1", "--into-running", "--database", "shop_9999", "--no-backup")
+	output, err := run(t, "", "database", "import", local, "--environment", "acme/shop/laravel/preview-1", "--into-running", "--database", "shop_9999", "--no-snapshot", "-v", "APP_KEY=base64:key")
 	if err != nil || output != "The file is loaded into the running database of preview-1.\n" {
 		t.Fatalf("import: %v, output %q", err, output)
 	}
-	if session["engine"] != "PERCONA" || session["fileId"] != "file-1" || session["environmentId"] != "environment-1" {
-		t.Errorf("session: %v", session)
-	}
-	if created["sessionId"] != "gid://deployyy/DatabaseImportSession/shop-preview-1/import-1" || created["into"] != "RUNNING_DATABASE" || created["database"] != "shop_9999" || created["skipBackup"] != true || created["replace"] != true {
+	if created["environmentId"] != "environment-1" || created["service"] != "db" || created["file"] != "file-1" || created["into"] != "RUNNING" || created["database"] != "shop_9999" || created["snapshot"] != false {
 		t.Errorf("import: %v", created)
+	}
+	if got, _ := json.Marshal(answered); string(got) != `{"id":"gid://deployyy/DatabaseImport/shop-preview-1/database-import-1","input":{"variables":[{"name":"APP_KEY","value":"base64:key"}]}}` {
+		t.Errorf("answer: %s", got)
+	}
+
+	// Without the value and without a terminal, the command names the option.
+	answered, polls = nil, 0
+	if _, err := run(t, "", "database", "import", local, "--environment", "acme/shop/laravel/preview-1"); err == nil || !strings.Contains(err.Error(), "-v APP_KEY=value") {
+		t.Errorf("a missing value: %v", err)
+	}
+	if created["into"] != nil || created["snapshot"] != nil {
+		t.Errorf("an import into a new database: %v", created)
 	}
 
 	if _, err := run(t, "", "database", "import", local, "--environment", "acme/shop/laravel/preview-1", "--database", "shop_9999"); err == nil || !strings.Contains(err.Error(), "--into-running") {

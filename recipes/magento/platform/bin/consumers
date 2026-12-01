@@ -1,42 +1,61 @@
 #!/bin/sh
 # shellcheck disable=SC2016 # the PHP code in single quotes reads its own variables
-# The queue consumers of a Magento environment. Each pass boots Magento once,
-# declares the broker topology and starts only the consumers whose queue holds
-# a message, one at a time with the single-thread lock and 1000 messages per
-# start. The pass then pauses 30 seconds. A queue that cannot be checked
-# counts as holding a message. When Magento does not boot, the pass starts
-# every consumer that queue:consumers:list names.
+# The queue consumers of a Magento environment. Each pass waits for the
+# database, boots Magento once, declares the broker topology and starts only
+# the consumers whose queue holds a message, one at a time with the
+# single-thread lock and 1000 messages per start. The pass then pauses 30
+# seconds. A database queue that cannot be checked counts as holding a
+# message. A broker queue that is missing starts no consumer: the pass prints
+# the cause and the next pass declares the topology again. When Magento does
+# not boot, the pass starts every consumer that queue:consumers:list names.
 #
 # The platform env.php turns the cron consumer runner off
 # (cron_consumers_runner.cron_run false) and lets an idle consumer exit
 # (queue.consumers_wait_for_messages 0), so this loop is the only starter.
+cd /var/www/html || exit 1
 while true; do
+  if ! mysql -h "${DB_HOST:-db}" -uapp -p"$DB_PASSWORD" app -e 'SELECT 1' >/dev/null 2>&1; then
+    sleep 5
+    continue
+  fi
   out=$(php -r '
 require "app/bootstrap.php";
 $om = Magento\Framework\App\Bootstrap::create(BP, [])->getObjectManager();
-try {
-    $om->get(Magento\Framework\Amqp\TopologyInstaller::class)->install();
-} catch (\Throwable $e) {
-}
+// install() logs its own failure and returns.
+$om->get(Magento\Framework\Amqp\TopologyInstaller::class)->install();
 $check = $om->get(Magento\MessageQueue\Model\CheckIsAvailableMessagesInQueue::class);
+$consumers = [];
 foreach ($om->get(Magento\Framework\MessageQueue\Consumer\ConfigInterface::class)->getConsumers() as $c) {
-    try {
-        if ($c->getConnection() === "amqp") {
+    if ($c->getConnection() === "amqp") {
+        try {
             $declared = $om->get(Magento\Framework\Amqp\ConfigPool::class)->get("amqp")->getChannel()->queue_declare($c->getQueue(), true);
-            $waiting = $declared[1] > 0;
-        } else {
-            $waiting = $check->execute($c->getConnection(), $c->getQueue());
+        } catch (\Throwable $e) {
+            // A failed declare closes the channel, so the pass stops here.
+            echo "topology-missing:The queue ", $c->getQueue(), " is missing on the broker. No consumer starts in this pass. ", strtok($e->getMessage(), "\n"), "\n";
+            exit;
         }
-    } catch (\Throwable $e) {
-        $waiting = true;
+        $waiting = $declared[1] > 0;
+    } else {
+        try {
+            $waiting = $check->execute($c->getConnection(), $c->getQueue());
+        } catch (\Throwable $e) {
+            $waiting = true;
+        }
     }
     if ($waiting) {
-        echo "consumer:", $c->getName(), "\n";
+        $consumers[] = $c->getName();
     }
+}
+foreach ($consumers as $name) {
+    echo "consumer:", $name, "\n";
 }
 echo "consumers-checked\n";
 ')
   case "$out" in
+    *topology-missing:*)
+      printf "%s\n" "$out" | sed -n "s/^topology-missing://p"
+      consumers=""
+      ;;
     *consumers-checked*) consumers=$(printf "%s\n" "$out" | sed -n "s/^consumer://p") ;;
     *) consumers=$(php bin/magento queue:consumers:list) ;;
   esac

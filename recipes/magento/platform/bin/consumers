@@ -7,7 +7,8 @@
 # seconds. A database queue that cannot be checked counts as holding a
 # message. A broker queue that is missing starts no consumer: the pass prints
 # the cause and the next pass declares the topology again. When Magento does
-# not boot, the pass starts every consumer that queue:consumers:list names.
+# not boot, the pass starts every consumer that queue:consumers:list names,
+# and none when that list fails too.
 #
 # The platform env.php turns the cron consumer runner off
 # (cron_consumers_runner.cron_run false) and lets an idle consumer exit
@@ -57,7 +58,12 @@ echo "consumers-checked\n";
       consumers=""
       ;;
     *consumers-checked*) consumers=$(printf "%s\n" "$out" | sed -n "s/^consumer://p") ;;
-    *) consumers=$(php bin/magento queue:consumers:list) ;;
+    *)
+      if ! consumers=$(php bin/magento queue:consumers:list); then
+        printf "%s\n" "$consumers" | head -n 1
+        consumers=""
+      fi
+      ;;
   esac
   for consumer in $consumers; do
     php bin/magento queue:consumers:start "$consumer" --max-messages=1000 --single-thread

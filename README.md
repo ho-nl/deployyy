@@ -336,7 +336,9 @@ The spans of a request:
   each SQL statement (at most 500), each Redis command of `Credis_Client`
   (at most 300), each OpenSearch call (at most 50), each GraphQL resolver (at
   most 3 per field and 200 in total), and each event, observer and template
-  that takes 5 ms or longer (at most 100). The request span counts each of
+  that takes 5 ms or longer (at most 100). A SQL statement of 1 ms or longer
+  holds the calls that led to it in `code.stacktrace`, the innermost first (at
+  most 50 statements of 50 calls). The request span counts each of
   them in `magento.<kind>.count` and sums their time in
   `magento.<kind>.duration_ms`.
 

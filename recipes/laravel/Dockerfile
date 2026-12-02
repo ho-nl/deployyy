@@ -103,9 +103,9 @@ ENV PHP_EXTENSION_GD=1 PHP_EXTENSION_INTL=1 PHP_EXTENSION_BCMATH=1 \
     PHP_EXTENSION_OPCACHE=1 PHP_INI_OPCACHE__ENABLE=1 \
     PHP_INI_MEMORY_LIMIT=512M PHP_INI_DATE__TIMEZONE=Europe/Amsterdam \
     TEMPLATE_PHP_INI=production
-# The settings of the OpenTelemetry SDK. OTEL_EXPORTER_OTLP_ENDPOINT, a value of the
-# recipe, starts the traces of PHP-FPM (.platform/otel-bootstrap.php).
-ENV PHP_EXTENSION_OPENTELEMETRY=1 PHP_EXTENSION_EXCIMER=1 OTEL_PHP_AUTOLOAD_ENABLED=true OTEL_TRACES_SAMPLER=parentbased_always_off OTEL_SERVICE_NAME=laravel \
+# The settings of the OpenTelemetry SDK. OTEL_EXPORTER_OTLP_ENDPOINT, a platform variable,
+# starts the traces of PHP-FPM (.platform/otel-bootstrap.php).
+ENV PHP_EXTENSION_OPENTELEMETRY=1 PHP_EXTENSION_EXCIMER=1 OTEL_PHP_AUTOLOAD_ENABLED=true \
     OTEL_PHP_PSR3_MODE=inject OTEL_METRICS_EXPORTER=none OTEL_LOGS_EXPORTER=none \
     OTEL_EXPORTER_OTLP_TIMEOUT=1000
 # `php artisan migrate` loads a schema dump (database/schema/) with the client

@@ -1,0 +1,17 @@
+{
+  "name": "deployyy-otel",
+  "description": "OpenTelemetry for the Next.js processes of a recipe. The Dockerfile bundles otel.mjs into deployyy-otel.mjs.",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@opentelemetry/api": "1.9.1",
+    "@opentelemetry/api-logs": "0.223.2",
+    "@opentelemetry/instrumentation": "0.223.2",
+    "@opentelemetry/resources": "2.12.1",
+    "@opentelemetry/sdk-logs": "0.223.2",
+    "@opentelemetry/sdk-metrics": "2.12.1",
+    "@opentelemetry/sdk-trace-base": "2.12.1",
+    "@vercel/otel": "2.3.0",
+    "esbuild": "0.28.2"
+  }
+}

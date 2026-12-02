@@ -6,7 +6,7 @@
  * Runs in the Dockerfile builder stage, in the project root, before
  * `next build`. It renames the project's config file to
  * `next.config.project.<ext>` and writes a wrapper under the original config
- * name that imports it and adds three settings:
+ * name that imports it and adds these settings:
  *
  *   cacheHandler        -> <root>/deployyy-cache-handler.mjs (the platform
  *                          handler, copied next to the config by the
@@ -18,6 +18,9 @@
  *                          the operator repo).
  *   output              -> 'standalone' when the project sets no output. The
  *                          runtime image runs `node server.js`.
+ *   experimental.instrumentationHook -> true on Next.js 13 and 14, which
+ *                          load the instrumentation file of
+ *                          inject-instrumentation.mjs only with this flag.
  *   generateBuildId     -> the commit sha (DEPLOYYY_BUILD_ID), when the
  *                          project sets none. The cache seed and the runtime
  *                          image are two build targets; a fixed build id
@@ -85,8 +88,10 @@ const body = `${isTs ? '// @ts-nocheck\n' : ''}// GENERATED AT BUILD TIME by the
 // Your own config is in ${projectFile ?? '(none)'}; edit that file, not this one.
 ${importLine}
 import path from 'node:path'
+import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 
+const nextMajor = Number(createRequire(import.meta.url)('next/package.json').version.split('.')[0])
 const handler = path.join(path.dirname(fileURLToPath(import.meta.url)), '${HANDLER}')
 const loaded${isTs ? ': any' : ''} = (project${isTs ? ' as any' : ''}).default ?? project
 
@@ -97,6 +102,7 @@ export default async function deployyyConfig(phase${isTs ? ': string' : ''}, ctx
     throw new Error("deployyy: output: 'export' produces static files without a server. Remove output: 'export' from your next.config.")
   }
   if (!config.output) config.output = 'standalone'
+  if (nextMajor < 15) config.experimental = { ...config.experimental, instrumentationHook: true }
   if (!config.generateBuildId && process.env.DEPLOYYY_BUILD_ID) {
     const buildId = process.env.DEPLOYYY_BUILD_ID
     config.generateBuildId = () => buildId

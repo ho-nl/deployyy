@@ -318,9 +318,14 @@ Laravel writes to stderr with `LOG_CHANNEL=stderr`, a value of the recipe.
 
 Each PHP-FPM request of a Magento, Mage-OS or Laravel image on PHP 8.2 or later
 is one span, a child of the `traceparent` of the request. The SDK sends the
-spans to `OTEL_EXPORTER_OTLP_ENDPOINT`, a value of the recipe that names the
-collector of the platform. Set the variable to your own OTLP/HTTP endpoint, or
-leave it empty to send no spans.
+spans to the collector of the platform. The platform sets these variables on
+each process:
+
+| Variable | Value |
+|---|---|
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | the OTLP/HTTP endpoint of the collector |
+| `OTEL_TRACES_SAMPLER` | `parentbased_always_off`: a process records a request with a sampled `traceparent`, such as each request through the gateway. A health check of the kubelet has none. |
+| `OTEL_SERVICE_NAME` | the name of the process, such as `magento-web` |
 
 The spans of a request:
 
@@ -356,8 +361,6 @@ no bundle and configures OpenTelemetry itself.
 
 | Variable | Image value |
 |---|---|
-| `OTEL_SERVICE_NAME` | `magento` or `laravel` |
-| `OTEL_TRACES_SAMPLER` | `parentbased_always_off`: PHP-FPM records a request with a sampled `traceparent`, such as each request through the gateway. A health check of the kubelet has none. |
 | `OTEL_EXPORTER_OTLP_TIMEOUT` | `1000` (milliseconds) |
 | `OTEL_PHP_DISABLED_INSTRUMENTATIONS` | none; `pdo,guzzle` turns those off |
 
@@ -410,6 +413,31 @@ Requirements:
 Every variable and secret is available to `next build` and, at runtime, to
 the server in `process.env`. As on Vercel, only `NEXT_PUBLIC_*` values end up
 in the browser bundle.
+
+### Traces
+
+Each request of the Next.js server is one span of the instrumentation
+`next.js`, named by its method and its route, such as `GET /products/[slug]`,
+a child of the `traceparent` of the request. Each `fetch` and each `http`
+call of the server is a child span. A call to an address inside the platform,
+a host name without a dot or under `.svc`, carries the `traceparent`, so the
+PHP request of a Magento backend continues the trace. A call to another host
+carries no `traceparent`. A GraphQL call is named as the PHP request that
+answers it, such as `GET graphql CategoryPage`, with
+`graphql.operation.name` and `graphql.operation.type`. The variables of the
+platform are in [Traces](#traces).
+
+The build bundles [`otel.mjs`](recipes/nextjs/platform/otel.mjs), which
+calls `registerOTel` of [`@vercel/otel`](https://github.com/vercel/otel),
+with the packages of
+[`otel-package.json`](recipes/nextjs/platform/otel-package.json) into one file
+of the image. [`inject-instrumentation.mjs`](recipes/nextjs/platform/inject-instrumentation.mjs)
+writes the instrumentation file of Next.js, which loads that file. Your own
+`instrumentation.ts` or `.js` stays: the build renames it to
+`instrumentation.project.ts`, and its `register()` and its other exports run
+as before. A project that depends on `@vercel/otel` or an
+`@opentelemetry/sdk-*` package gets no instrumentation file and configures
+OpenTelemetry itself.
 
 ### Magento backend for a storefront
 

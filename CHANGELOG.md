@@ -4,6 +4,21 @@ Changes to Deployyy, newest first. Each feature works in the console at
 [deployyy.com](https://deployyy.com), the API and the MCP tools. Exceptions
 are noted per entry.
 
+## 2026-12-02
+
+### Traces
+
+- **Each request of a Next.js or GraphCommerce server is one span, named by
+  its route, in the trace of the gateway.** Its `fetch` calls to a Magento
+  backend carry the `traceparent`, so the PHP request continues the same
+  trace. A GraphQL call is named by its operation, such as
+  `GET graphql CategoryPage`. The Requests page of the environment lists the
+  requests.
+- **The platform sets `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_TRACES_SAMPLER`
+  and `OTEL_SERVICE_NAME` on each process.** `OTEL_SERVICE_NAME` is the name
+  of the process, such as `magento-web`. A stored value of these variables
+  has no effect.
+
 ## 2026-11-30
 
 ### Profiles

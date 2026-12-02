@@ -27,6 +27,10 @@ ENV PHP_EXTENSION_GD=1 PHP_EXTENSION_INTL=1 PHP_EXTENSION_BCMATH=1 \
     PHP_EXTENSION_PDO_MYSQL=1 PHP_EXTENSION_PDO_PGSQL=1 PHP_EXTENSION_REDIS=1 \
     PHP_EXTENSION_ZIP=1 PHP_EXTENSION_PCNTL=1 PHP_EXTENSION_EXIF=1 \
     PHP_INI_MEMORY_LIMIT=2G
+# A build installs each version that the code names. A security advisory, an
+# abandoned package or the cooldown of a new release stops no build: the audit
+# step prints the advisories as warnings.
+ENV COMPOSER_NO_BLOCKING=1
 COPY .platform/php-extensions.php .platform/php-build-env.sh /usr/local/lib/deployyy/
 USER docker
 COPY --chown=docker:docker composer.json composer.lock* /tmp/app/
@@ -51,6 +55,10 @@ RUN --mount=type=secret,id=build-env,required=false,mode=0444 \
     . /usr/local/lib/deployyy/php-build-env.sh; \
     if [ -s /run/secrets/composer-auth ]; then export COMPOSER_AUTH="$(cat /run/secrets/composer-auth)"; fi; \
     composer install --no-interaction --no-dev --prefer-dist --optimize-autoloader
+# The security advisories of the locked packages, as warnings. The step never
+# fails the build.
+RUN composer audit --locked --no-dev --format=plain --abandoned=report --ignore-unreachable 2>&1 \
+      | sed 's/^/WARNING: /' || true
 # Front-end assets (Vite/Mix) when the project has any; node_modules stays
 # behind in this stage. git's configuration from the BuildKit secret build-env
 # (GIT_CONFIG_*: on a hosted build, a GitHub token for private git

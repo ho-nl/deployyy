@@ -470,6 +470,7 @@ your `next.config` (`.js`, `.mjs`, `.ts` or `.mts`) and adds:
   ISR pages and fetch results go to the shared cache storage at `CACHE_DIR`.
   One revalidation updates every instance. Without `CACHE_DIR`, for example
   in local development, each process has its own cache.
+  A route of the Edge Runtime, such as `middleware.ts`, uses no cache.
 - `cacheMaxMemorySize: 0`, so no instance keeps a stale copy in memory.
 - `output: 'standalone'`, if you set no `output`.
 - The commit as the build ID, if you set no `generateBuildId`.

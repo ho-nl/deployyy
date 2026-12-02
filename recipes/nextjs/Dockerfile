@@ -46,7 +46,7 @@ RUN corepack enable
 # lockfile, and a partial copy fails in ways that are hard to see.
 COPY . .
 # The platform cache handler, the Next config wrapper and the instrumentation file (docs in each file).
-RUN cp .platform/cache-handler.mjs deployyy-cache-handler.mjs \
+RUN cp .platform/cache-handler.mjs deployyy-cache-store.mjs \
     && node .platform/inject-next-config.mjs \
     && node .platform/inject-instrumentation.mjs
 # The commit sha as the Next build id (inject-next-config.mjs).
@@ -98,6 +98,8 @@ RUN groupadd --system --gid 1001 nextjs \
 COPY --from=builder --chown=1001:1001 /app/.next/standalone ./
 COPY --from=builder --chown=1001:1001 /app/.next/static ./.next/static
 COPY --from=builder --chown=1001:1001 /app/public ./public
+# The cache store, which deployyy-cache-handler.mjs imports outside the bundle (inject-next-config.mjs).
+COPY --from=builder --chown=1001:1001 /app/deployyy-cache-store.mjs ./deployyy-cache-store.mjs
 COPY --from=otel /otel/deployyy-otel.mjs /usr/local/lib/deployyy/deployyy-otel.mjs
 # Numeric, so the kubelet can verify runAsNonRoot without a securityContext.
 LABEL app.deployyy.pod-security="restricted"

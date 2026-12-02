@@ -8,10 +8,13 @@
  * `next.config.project.<ext>` and writes a wrapper under the original config
  * name that imports it and adds these settings:
  *
- *   cacheHandler        -> <root>/deployyy-cache-handler.mjs (the platform
- *                          handler, copied next to the config by the
- *                          Dockerfile). Next traces the file into the
- *                          standalone output.
+ *   cacheHandler        -> <root>/deployyy-cache-handler.mjs, which this
+ *                          step writes. Next.js bundles that file also into
+ *                          the Edge Runtime, such as middleware.ts, so it
+ *                          holds no Node.js API: in the Node.js runtime it
+ *                          imports the cache store, <root>/deployyy-cache-store.mjs
+ *                          (cache-handler.mjs, copied by the Dockerfile),
+ *                          and in the Edge Runtime it caches nothing.
  *   cacheMaxMemorySize  -> 0. Every replica must read the shared store: an
  *                          in-memory layer keeps a stale copy per pod after a
  *                          revalidation on another pod (docs/GC-CACHE.md in
@@ -43,11 +46,37 @@ import path from 'node:path'
 
 const root = process.cwd()
 const HANDLER = 'deployyy-cache-handler.mjs'
+const STORE = 'deployyy-cache-store.mjs'
 
-if (!fs.existsSync(path.join(root, HANDLER))) {
-  console.error(`FATAL: ${HANDLER} is missing in ${root}. Copy .platform/cache-handler.mjs to ${HANDLER} before running inject-next-config.mjs.`)
+if (!fs.existsSync(path.join(root, STORE))) {
+  console.error(`FATAL: ${STORE} is missing in ${root}. Copy .platform/cache-handler.mjs to ${STORE} before running inject-next-config.mjs.`)
   process.exit(1)
 }
+
+// The Node.js runtime imports the store by its absolute path: the image runs in the directory of the build.
+fs.writeFileSync(
+  path.join(root, HANDLER),
+  `// GENERATED AT BUILD TIME by the deployyy platform build (inject-next-config.mjs).
+let Store
+export default class CacheHandler {
+  #store
+  constructor(ctx) {
+    if (process.env.NEXT_RUNTIME === 'edge') return
+    this.#store = (Store ??= import(/* webpackIgnore: true */ /* turbopackIgnore: true */ ${JSON.stringify(path.join(root, STORE))}).then((m) => m.default)).then((S) => new S(ctx))
+  }
+  async get(...args) {
+    return this.#store ? (await this.#store).get(...args) : null
+  }
+  async set(...args) {
+    if (this.#store) await (await this.#store).set(...args)
+  }
+  async revalidateTag(...args) {
+    if (this.#store) await (await this.#store).revalidateTag(...args)
+  }
+  resetRequestCache() {}
+}
+`,
+)
 
 // Next's own lookup order (next/dist/shared/lib/constants CONFIG_FILES).
 const candidates = ['next.config.js', 'next.config.mjs', 'next.config.ts', 'next.config.mts']

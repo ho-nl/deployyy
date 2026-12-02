@@ -2,9 +2,9 @@
  * Platform ISR cache handler for GraphCommerce projects.
  *
  * This file is owned by the platform (ho-nl/deployyy). The nextjs recipe
- * (recipes/nextjs) copies it into the build as `deployyy-cache-handler.mjs`,
- * and `inject-next-config.mjs` wraps the project's Next config to set
- * `cacheHandler` to it and `cacheMaxMemorySize: 0`, at build time. Projects
+ * (recipes/nextjs) copies it into the build as `deployyy-cache-store.mjs`.
+ * `inject-next-config.mjs` writes the `cacheHandler` of the project, which
+ * imports this file in the Node.js runtime, and sets `cacheMaxMemorySize: 0`. Projects
  * carry NO cache code and NO cache config of their own.
  *
  * Runtime configuration is ONE env variable:

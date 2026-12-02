@@ -424,7 +424,10 @@ a host name without a dot or under `.svc`, carries the `traceparent`, so the
 PHP request of a Magento backend continues the trace. A call to another host
 carries no `traceparent`. A GraphQL call is named as the PHP request that
 answers it, such as `GET graphql CategoryPage`, with
-`graphql.operation.name` and `graphql.operation.type`. The variables of the
+`graphql.operation.name` and `graphql.operation.type`. A request that a
+GraphQL server answers with spans that hold `graphql.operation.name`, such as
+the Hive Gateway, is named by its operation, such as `POST graphql
+ChangePanel`. A GraphQL subscription is no request. The variables of the
 platform are in [Traces](#traces).
 
 The build bundles [`otel.mjs`](recipes/nextjs/platform/otel.mjs), which

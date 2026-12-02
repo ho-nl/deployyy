@@ -1,8 +1,43 @@
 // The OpenTelemetry SDK of a Next.js process. The Dockerfile bundles this file with its packages
 // into deployyy-otel.mjs, and the instrumentation file of inject-instrumentation.mjs loads it.
+import { SpanKind, trace } from '@opentelemetry/api'
 import { registerOTel } from '@vercel/otel'
 
+// The nearest server span above each span of this process, and of each server span the nearest
+// server span above it.
+const servers = new WeakMap()
+const above = new WeakMap()
+
+// A GraphQL server, such as GraphQL Yoga or the Hive Gateway, writes spans with
+// graphql.operation.name. Each server span above such a span in this process takes the operation,
+// and the OTel Collector names the request after it, such as `POST graphql ChangePanel`
+// (monitoring/otel-collector.yaml of kubernetes-cluster). A client span holds the operation of a
+// call that the request makes.
+const graphqlOperations = {
+  onStart(span, parentContext) {
+    const parent = trace.getSpan(parentContext)
+    const server = parent && servers.get(parent)
+    if (span.kind === SpanKind.SERVER) {
+      servers.set(span, span)
+      if (server) above.set(span, server)
+    } else if (server) servers.set(span, server)
+  },
+  onEnd(span) {
+    const name = span.attributes['graphql.operation.name']
+    if (span.kind === SpanKind.CLIENT || span.kind === SpanKind.SERVER || !name) return
+    const type = span.attributes['graphql.operation.type']
+    for (let server = servers.get(span); server; server = above.get(server)) {
+      if (server.attributes['graphql.operation.name'] !== undefined) continue
+      server.setAttribute('graphql.operation.name', name)
+      if (type) server.setAttribute('graphql.operation.type', type)
+    }
+  },
+  forceFlush: async () => {},
+  shutdown: async () => {},
+}
+
 registerOTel({
+  spanProcessors: ['auto', graphqlOperations],
   instrumentationConfig: {
     fetch: {
       // Only an address inside the cluster gets the traceparent: a Service name without a dot,

@@ -24,6 +24,19 @@
 # build and never stored in a layer.
 ARG NODE_VERSION=22
 
+# The OpenTelemetry SDK of the Next.js server (README, "Traces"): .platform/otel.mjs with the
+# packages of .platform/otel-package.json, bundled into one file. A fixed Node.js version keeps
+# the cache of this stage independent of the project.
+FROM node:22-bookworm-slim AS otel
+WORKDIR /otel
+COPY .platform/otel-package.json package.json
+COPY .platform/otel-package-lock.json package-lock.json
+COPY .platform/otel.mjs otel.mjs
+RUN npm ci --ignore-scripts --no-audit --no-fund \
+    && node_modules/.bin/esbuild otel.mjs --bundle --platform=node --format=esm --target=node18 \
+      --main-fields=module,main --outfile=deployyy-otel.mjs \
+      --banner:js="import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);"
+
 FROM node:${NODE_VERSION}-bookworm-slim AS builder
 ENV NEXT_TELEMETRY_DISABLED=1 COREPACK_ENABLE_DOWNLOAD_PROMPT=0 CI=1
 WORKDIR /app
@@ -32,9 +45,10 @@ RUN corepack enable
 # and postinstall code generation (GraphCommerce) all need more than the
 # lockfile, and a partial copy fails in ways that are hard to see.
 COPY . .
-# The platform cache handler and the Next config wrapper (docs in each file).
+# The platform cache handler, the Next config wrapper and the instrumentation file (docs in each file).
 RUN cp .platform/cache-handler.mjs deployyy-cache-handler.mjs \
-    && node .platform/inject-next-config.mjs
+    && node .platform/inject-next-config.mjs \
+    && node .platform/inject-instrumentation.mjs
 # The commit sha as the Next build id (inject-next-config.mjs).
 ARG DEPLOYYY_BUILD_ID=""
 RUN --mount=type=secret,id=build-env,required=false \
@@ -84,6 +98,7 @@ RUN groupadd --system --gid 1001 nextjs \
 COPY --from=builder --chown=1001:1001 /app/.next/standalone ./
 COPY --from=builder --chown=1001:1001 /app/.next/static ./.next/static
 COPY --from=builder --chown=1001:1001 /app/public ./public
+COPY --from=otel /otel/deployyy-otel.mjs /usr/local/lib/deployyy/deployyy-otel.mjs
 # Numeric, so the kubelet can verify runAsNonRoot without a securityContext.
 LABEL app.deployyy.pod-security="restricted"
 USER 1001:1001

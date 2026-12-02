@@ -1,37 +1,69 @@
 // The OpenTelemetry SDK of a Next.js process. The Dockerfile bundles this file with its packages
 // into deployyy-otel.mjs, and the instrumentation file of inject-instrumentation.mjs loads it.
-import { SpanKind, trace } from '@opentelemetry/api'
+import http from 'node:http'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { SpanKind } from '@opentelemetry/api'
 import { registerOTel } from '@vercel/otel'
 
-// The nearest server span above each span of this process, and of each server span the nearest
-// server span above it.
-const servers = new WeakMap()
-const above = new WeakMap()
+// The incoming request of the current context: its server spans and its GraphQL operation.
+const incoming = new AsyncLocalStorage()
+// A GraphQL request body above this size keeps its route as name.
+const BODY_LIMIT = 1 << 20
 
-// A GraphQL server, such as GraphQL Yoga or the Hive Gateway, writes spans with
-// graphql.operation.name. Each server span above such a span in this process takes the operation,
-// and the OTel Collector names the request after it, such as `POST graphql ChangePanel`
-// (monitoring/otel-collector.yaml of kubernetes-cluster). A client span holds the operation of a
-// call that the request makes.
-const graphqlOperations = {
-  onStart(span, parentContext) {
-    const parent = trace.getSpan(parentContext)
-    const server = parent && servers.get(parent)
-    if (span.kind === SpanKind.SERVER) {
-      servers.set(span, span)
-      if (server) above.set(span, server)
-    } else if (server) servers.set(span, server)
-  },
-  onEnd(span) {
-    const name = span.attributes['graphql.operation.name']
-    if (span.kind === SpanKind.CLIENT || span.kind === SpanKind.SERVER || !name) return
-    const type = span.attributes['graphql.operation.type']
-    for (let server = servers.get(span); server; server = above.get(server)) {
-      if (server.attributes['graphql.operation.name'] !== undefined) continue
-      server.setAttribute('graphql.operation.name', name)
-      if (type) server.setAttribute('graphql.operation.type', type)
+// The server spans of a GraphQL request take its operation, and the OTel Collector names the
+// request after it, such as `POST graphql CategoryPage` (monitoring/otel-collector.yaml of
+// kubernetes-cluster). A subscription is no request.
+function nameSpans(request) {
+  if (!request.operation) return
+  for (const span of request.spans) {
+    if (span.attributes['graphql.operation.name'] !== undefined) continue
+    if (request.operation.name) span.setAttribute('graphql.operation.name', request.operation.name)
+    if (request.operation.type) span.setAttribute('graphql.operation.type', request.operation.type)
+  }
+}
+
+// The operation comes from the query of the URL, or from the body, which the process reads as
+// the server receives it: a JSON body of `application/json`, or the document of
+// `application/graphql`.
+const emit = http.Server.prototype.emit
+http.Server.prototype.emit = function (event, req) {
+  if (event !== 'request') return emit.apply(this, arguments)
+  const request = { spans: [], operation: undefined }
+  try {
+    request.operation = graphqlOperation(new URL(req.url, 'http://localhost'))
+  } catch {}
+  const type = String(req.headers['content-type'] ?? '')
+  if (!request.operation && req.method === 'POST' && /json|graphql/.test(type)) {
+    const chunks = []
+    let size = 0
+    const push = req.push
+    req.push = function (chunk, encoding) {
+      if (chunk === null) {
+        req.push = push
+        if (size <= BODY_LIMIT) {
+          const body = Buffer.concat(chunks).toString('utf8')
+          request.operation = type.includes('graphql') ? graphqlOperation(undefined, undefined, body) : graphqlOperation(undefined, body)
+          nameSpans(request)
+        }
+      } else if (size <= BODY_LIMIT) {
+        const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, encoding)
+        size += buffer.length
+        if (size <= BODY_LIMIT) chunks.push(buffer)
+      }
+      return push.apply(this, arguments)
     }
+  }
+  return incoming.run(request, () => emit.apply(this, arguments))
+}
+
+const graphqlOperations = {
+  onStart(span) {
+    const request = incoming.getStore()
+    if (span.kind !== SpanKind.SERVER || !request) return
+    request.spans.push(span)
+    nameSpans(request)
   },
+  onEnd() {},
   forceFlush: async () => {},
   shutdown: async () => {},
 }
@@ -53,21 +85,22 @@ registerOTel({
 const graphqlDocument = /^\s*(#[^\n]*\n\s*)*(query|mutation|subscription|fragment|\{)/
 const namedOperation = /\b(query|mutation|subscription)\s+([_A-Za-z][_0-9A-Za-z]*)/
 
-// The GraphQL operation of a call: the operationName and the query of the URL (GET) or of the
-// JSON body (POST).
-function graphqlOperation(url, body) {
-  let name = url.searchParams.get('operationName')
-  let document = url.searchParams.get('query')
-  if (document === null && typeof body === 'string' && body.startsWith('{')) {
+// The GraphQL operation of a request: the operationName and the query of the URL (GET), of the
+// JSON body (POST, also the first operation of a batch), or of a document body.
+function graphqlOperation(url, body, document = null) {
+  let name = url?.searchParams.get('operationName') ?? null
+  document ??= url?.searchParams.get('query') ?? null
+  if (document === null && typeof body === 'string' && /^\s*[[{]/.test(body)) {
     try {
-      const json = JSON.parse(body)
-      name ||= typeof json.operationName === 'string' ? json.operationName : null
-      document = typeof json.query === 'string' ? json.query : null
+      let json = JSON.parse(body)
+      if (Array.isArray(json)) json = json[0]
+      name ||= typeof json?.operationName === 'string' ? json.operationName : null
+      document = typeof json?.query === 'string' ? json.query : null
     } catch {
       return undefined
     }
   }
-  const isDocument = typeof document === 'string' && graphqlDocument.test(document)
+  const isDocument = typeof document === 'string' && graphqlDocument.test(document) && document.includes('{')
   if (!isDocument && !name) return undefined
   const [, type, parsed] = (isDocument && namedOperation.exec(document)) || []
   return { name: name || parsed, type: type ?? (isDocument && /^\s*\{/.test(document) ? 'query' : undefined) }

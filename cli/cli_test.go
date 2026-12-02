@@ -719,6 +719,11 @@ func TestLogsPrintsEachPageThenFollows(t *testing.T) {
 			fmt.Fprintf(w, `{"data":{"scope":{"id":"gid://deployyy/Team/acme","allLogs":{"liveCursor":"live-0","edges":[{"cursor":"c2","node":%s},{"cursor":"c1","node":%s}],"pageInfo":{"hasPreviousPage":true,"startCursor":"c2"}}}}}`, line("10:02", "WARNING", "second"), line("10:01", "CRITICAL", "first"))
 		case strings.Contains(request.Query, "scope: team(slug: $team)") && request.Variables["before"] == "c2":
 			fmt.Fprintf(w, `{"data":{"scope":{"id":"gid://deployyy/Team/acme","allLogs":{"liveCursor":"live-1","edges":[{"cursor":"c3","node":%s}],"pageInfo":{"hasPreviousPage":false,"startCursor":"c3"}}}}}`, line("10:03", "ERROR", "third"))
+		case request.Variables["branch"] != nil:
+			if request.Variables["branch"] != "feature/mageos-4.0" || request.Variables["app"] != "magento" {
+				t.Errorf("environment variables: %v", request.Variables)
+			}
+			fmt.Fprint(w, `{"data":{"scope":{"id":"gid://deployyy/Environment/shop-feature","allLogs":{"liveCursor":"live-0","edges":[],"pageInfo":{"hasPreviousPage":false,"startCursor":null}}}}}`)
 		case strings.Contains(request.Query, "logUpdates"):
 			subscriptions++
 			w.Header().Set("Content-Type", "text/event-stream")
@@ -785,7 +790,10 @@ func TestLogsPrintsEachPageThenFollows(t *testing.T) {
 		t.Errorf("refused pattern: %v", err)
 	}
 
-	for _, args := range [][]string{{"logs", "acme/shop/magento/main/extra"}, {"logs", "acme//magento"}, {"logs", "acme", "--level", "loud"}, {"logs", "acme", "--except-level", "loud"}, {"logs", "acme", "--since", "yesterday"}} {
+	if _, err := run(t, "", "logs", "acme/shop/magento/feature/mageos-4.0"); err != nil {
+		t.Errorf("a branch with a slash: %v", err)
+	}
+	for _, args := range [][]string{{"logs", "acme/shop/magento/"}, {"logs", "acme//magento"}, {"logs", "acme", "--level", "loud"}, {"logs", "acme", "--except-level", "loud"}, {"logs", "acme", "--since", "yesterday"}} {
 		if _, err := run(t, "", args...); err == nil {
 			t.Errorf("%v: no error", args)
 		}

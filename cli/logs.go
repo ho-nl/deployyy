@@ -63,8 +63,8 @@ func logsCommand() *cobra.Command {
   deployyy logs acme/shop/magento/main -f --json`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
-			path := strings.Split(args[0], "/")
-			if len(path) > 4 || slices.Contains(path, "") {
+			path := strings.SplitN(args[0], "/", 4)
+			if slices.Contains(path, "") {
 				return errors.New("Name the scope as <team>, <team>/<project>, <team>/<project>/<app> or <team>/<project>/<app>/<branch>")
 			}
 			filter := map[string]any{}

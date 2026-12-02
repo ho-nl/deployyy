@@ -147,6 +147,15 @@ return static function (SpanInterface $root, string $method): void {
             'graphql.operation.count' => isset($details['GraphQlNumberOfOperations']) ? (int) $details['GraphQlNumberOfOperations'] : null,
         ]);
     });
+    // A REST call is named by the route of webapi.xml that matched, such as `POST rest /V1/products/:sku/media`.
+    hook('Magento\\Webapi\\Controller\\Rest\\Router', 'match', post: static function ($object, array $params, $route) use ($root, $method, &$named): void {
+        if (!is_object($route) || !method_exists($route, 'getRoutePath')) {
+            return;
+        }
+        $named = true;
+        $root->updateName(sprintf('%s rest %s', $method, $route->getRoutePath()));
+        $root->setAttribute('code.function.name', $route->getServiceClass() . '::' . $route->getServiceMethod());
+    });
     hook('Magento\\Framework\\GraphQl\\Query\\QueryProcessor', 'process', post: static function ($object, array $params, $result, ?Throwable $exception) use ($root): void {
         $errors = is_array($result) ? ($result['errors'] ?? []) : [];
         foreach (array_slice($errors, 0, 20) as $error) {

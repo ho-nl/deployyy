@@ -777,6 +777,11 @@ func TestLogsPrintsEachPageThenFollows(t *testing.T) {
 		t.Errorf("pattern filter: %v, %s", err, filter)
 	}
 	filters = nil
+	_, err = run(t, "", "logs", "acme", "--change", "gid://deployyy/DeployyyBuild/b-1", "--change", "gid://deployyy/Deployment/shop-main/release", "--except-change", "gid://deployyy/Setup/shop-main/setup")
+	if filter, _ := json.Marshal(filters[0]); err != nil || string(filter) != `{"changes":["gid://deployyy/DeployyyBuild/b-1","gid://deployyy/Deployment/shop-main/release"],"exceptChanges":["gid://deployyy/Setup/shop-main/setup"]}` {
+		t.Errorf("change filter: %v, %s", err, filter)
+	}
+	filters = nil
 	_, err = run(t, "", "logs", "acme", "--grep", "a,b", "--grep-v", "c")
 	if filter, _ := json.Marshal(filters[0]); err != nil || string(filter) != `{"exceptPatterns":["c"],"patterns":["a,b"]}` {
 		t.Errorf("comma pattern: %v, %s", err, filter)

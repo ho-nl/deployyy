@@ -59,9 +59,10 @@
    deployyy logs acme/shop --source magento-web --search SQLSTATE -f
    deployyy logs acme/shop --grep 'SQLSTATE\[(23000|40001)\]' --grep deadlock -i --grep-v 'GET /health'
    deployyy logs acme/shop --except-level debug,info --except-source database
+   deployyy logs acme/shop/magento --change gid://deployyy/DeployyyBuild/shop-magento-1a2b3c4d5e6f-0a1b2c3d
    ```
 
-   Each line holds the time, the level, the environment below the scope, the source and the text, oldest first. A JSON line prints its message as the text, and its other keys as `name=value`. The CLI prints each page of 1,000 lines when the page arrives. `-f` prints each new line until Ctrl-C.
+   Each line holds the time, the level, the environment below the scope, the source and the text, oldest first. The lines of a scope also hold the output of the steps of its changes, such as a build: the source of such a line is its step, such as `build`. A JSON line prints its message as the text, and its other keys as `name=value`. The CLI prints each page of 1,000 lines when the page arrives. `-f` prints each new line until Ctrl-C.
 
    | Option | Use |
    | --- | --- |
@@ -69,11 +70,13 @@
    | `--source magento-web` | A source, such as a process or a service. Repeat the option for more sources. |
    | `--except-level debug,info` | The levels to leave out. |
    | `--except-source database` | A source to leave out. Repeat the option for more sources. |
+   | `--change <id>` | A change of the scope, such as a build: the output of its steps. Repeat the option for more changes. `--json` prints the ID of the change of each line. |
+   | `--except-change <id>` | A change whose output to leave out. Repeat the option for more changes. |
    | `--search SQLSTATE` | The text that each line holds. |
    | `--grep 'SQLSTATE\[23000\]'` | An [RE2](https://github.com/google/re2/wiki/Syntax) regular expression. Each line matches at least one `--grep`. |
    | `--grep-v 'GET /health'` | An RE2 regular expression of the lines to leave out. Each line matches no `--grep-v`. |
    | `-i` | Ignores case in `--grep` and `--grep-v`. `(?i)` at the start of one expression ignores case in that expression only. |
-   | `--since 24h` | The start, as a duration or an RFC 3339 time. Without the option, one hour ago. |
+   | `--since 24h` | The start, as a duration or an RFC 3339 time. Without the option, 30 days ago, or the start of the oldest change of `--change`. |
    | `--json` | Prints each line as one JSON object. |
 
 7. Copy files to a location of a project, named as `<team>/<project>`. A location is a file store or a media bucket, such as `images` or `media@main`:

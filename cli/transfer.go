@@ -39,6 +39,8 @@ var (
 	// How often the CLI sends the progress of a copy, and how long it waits for the receiver of a transfer.
 	reportEvery  = 10 * time.Second
 	receiverWait = 5 * time.Minute
+	// How often the CLI reads the progress of a copy that runs in the platform.
+	copyPollEvery = 5 * time.Second
 )
 
 // The name of the rclone remote of a transfer.
@@ -297,32 +299,109 @@ type transferOptions struct {
 	transfers, checkers int
 }
 
-// The name of the rclone remote of the S3 store of --from-s3.
-const bucketRemote = "source"
-
 // bucketSource is an S3 store of another provider. The keys come from the environment, so they stay out of the command line and the shell history.
 type bucketSource struct{ path, endpoint, region string }
 
-// env is the rclone remote of the store.
-func (b bucketSource) env() ([]string, error) {
+// input is the source of a transfer that copies from the store into folder of the location.
+func (b bucketSource) input(folder string, o transferOptions) (map[string]any, error) {
 	key, secret := os.Getenv("AWS_ACCESS_KEY_ID"), os.Getenv("AWS_SECRET_ACCESS_KEY")
 	if key == "" || secret == "" {
 		return nil, errors.New("Set the keys of the S3 store in AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY")
 	}
-	if strings.Trim(b.path, "/") == "" {
+	bucket, prefix, _ := strings.Cut(strings.Trim(b.path, "/"), "/")
+	if bucket == "" {
 		return nil, errors.New("Name the source as --from-s3 <bucket>/<path>")
 	}
-	prefix := "RCLONE_CONFIG_" + strings.ToUpper(bucketRemote) + "_"
-	env := []string{prefix + "TYPE=s3", prefix + "ACCESS_KEY_ID=" + key, prefix + "SECRET_ACCESS_KEY=" + secret, prefix + "NO_CHECK_BUCKET=true"}
-	if b.endpoint == "" {
-		env = append(env, prefix+"PROVIDER=AWS")
-	} else {
-		env = append(env, prefix+"PROVIDER=Other", prefix+"ENDPOINT="+b.endpoint)
+	input := map[string]any{"bucket": bucket, "path": prefix, "folder": folder, "delete": o.mirror,
+		"transfers": o.transfers, "checkers": o.checkers, "accessKeyId": key, "secretAccessKey": secret}
+	if b.endpoint != "" {
+		input["endpoint"] = b.endpoint
 	}
 	if b.region != "" {
-		env = append(env, prefix+"REGION="+b.region)
+		input["region"] = b.region
 	}
-	return env, nil
+	return input, nil
+}
+
+// runSourceCopy starts a transfer whose copy runs in the platform, and prints its progress until it ends. Ctrl-C stops the copy.
+func runSourceCopy(ctx context.Context, project, location string, source map[string]any) error {
+	projectID, err := projectID(ctx, project)
+	if err != nil {
+		return err
+	}
+	started, err := query[struct{ FileTransferStart transferPayload }](ctx, `mutation ($input: FileTransferStartInput!) {
+  fileTransferStart(input: $input) {
+    transfer {
+      id
+    }
+  }
+}`, map[string]any{"input": map[string]any{"projectId": projectID, "location": location, "access": "WRITE", "source": source}})
+	if err != nil {
+		return err
+	}
+	id := started.FileTransferStart.Transfer.ID
+	fmt.Fprintf(os.Stderr, "Copying %s to %s in Deployyy\n", path.Join(source["bucket"].(string), source["path"].(string)), location)
+	terminal := term.IsTerminal(int(os.Stderr.Fd()))
+	last := ""
+	for {
+		read, err := query[struct {
+			NodeRecord *struct {
+				Status *struct{ Phase, Message string }
+			}
+		}](ctx, `query ($id: ID!) {
+  nodeRecord(id: $id) {
+    ... on FileTransfer {
+      status {
+        phase
+        message
+      }
+    }
+  }
+}`, map[string]any{"id": id})
+		if ctx.Err() != nil {
+			if _, err := query[struct{}](context.WithoutCancel(ctx), `mutation ($input: FileTransferUpdateInput!) {
+  fileTransferUpdate(input: $input) {
+    transfer {
+      id
+    }
+  }
+}`, map[string]any{"input": map[string]any{"fileTransferId": id, "end": true}}); err != nil {
+				return err
+			}
+			return errors.New("The copy is stopped. Run the same command again to continue")
+		}
+		if err != nil {
+			return err
+		}
+		if read.NodeRecord == nil || read.NodeRecord.Status == nil {
+			return fmt.Errorf("The transfer %s does not exist", id)
+		}
+		status := read.NodeRecord.Status
+		if status.Message != last && status.Message != "" {
+			last = status.Message
+			if terminal {
+				fmt.Fprintf(os.Stderr, "\r\033[K%s: %s", location, last)
+			} else {
+				fmt.Fprintf(os.Stderr, "%s %s: %s\n", time.Now().UTC().Format(time.RFC3339), location, last)
+			}
+		}
+		switch status.Phase {
+		case "SUCCEEDED":
+			if terminal {
+				fmt.Fprintln(os.Stderr)
+			}
+			return nil
+		case "FAILED", "CANCELLED", "STOPPED":
+			if terminal {
+				fmt.Fprintln(os.Stderr)
+			}
+			return errors.New(status.Message)
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(copyPollEvery):
+		}
+	}
 }
 
 func (o *transferOptions) flags(command *cobra.Command) {

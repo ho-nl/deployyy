@@ -683,9 +683,43 @@ func TestFilesUploadFromAServer(t *testing.T) {
 	}
 }
 
-// --from-s3 copies from the bucket of another S3 store with the keys of the environment, never with keys in the arguments.
+// --from-s3 starts a transfer with the bucket of another S3 store as its source, with the keys of the environment, and prints the
+// progress of the copy of the platform until the copy ends.
 func TestFilesUploadFromABucket(t *testing.T) {
-	record, _, updates := transferAPI(t)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("DEPLOYYY_TOKEN", "token")
+	copyPollEvery = time.Millisecond
+	mux := http.NewServeMux()
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	t.Setenv("DEPLOYYY_API", server.URL)
+	var started map[string]any
+	reads := 0
+	phase := "SUCCEEDED"
+	mux.HandleFunc("POST /api/graphql", func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Query     string
+			Variables map[string]any
+		}
+		json.NewDecoder(r.Body).Decode(&request)
+		reply := func(data any) { json.NewEncoder(w).Encode(map[string]any{"data": data}) }
+		switch {
+		case strings.Contains(request.Query, "projects(filter"):
+			io.WriteString(w, `{"data":{"viewer":{"teams":{"nodes":[{"projects":{"nodes":[{"id":"project-1"}]}}]}}}}`)
+		case strings.Contains(request.Query, "fileTransferStart"):
+			started = request.Variables["input"].(map[string]any)
+			reply(map[string]any{"fileTransferStart": map[string]any{"transfer": map[string]any{"id": "transfer-1"}}})
+		case strings.Contains(request.Query, "nodeRecord"):
+			reads++
+			status := map[string]any{"phase": "RUNNING", "message": "1.0 GB of 4.0 GB and 1200 of 4788 files copied"}
+			if reads > 1 {
+				status = map[string]any{"phase": phase, "message": "4788 files copied, 4.2 GB"}
+			}
+			reply(map[string]any{"nodeRecord": map[string]any{"status": status}})
+		default:
+			t.Errorf("unexpected query %s", request.Query)
+		}
+	})
 	t.Setenv("AWS_ACCESS_KEY_ID", "")
 	_, err := run(t, "", "files", "upload", "--from-s3", "shop-media/pub/media", "media@main:pub/media", "--project", "acme/shop")
 	if err == nil || err.Error() != "Set the keys of the S3 store in AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY" {
@@ -693,42 +727,23 @@ func TestFilesUploadFromABucket(t *testing.T) {
 	}
 	t.Setenv("AWS_ACCESS_KEY_ID", "OVHKEY")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "ovh-secret")
-	_, err = run(t, "", "files", "upload", "--from-s3", "/shop-media/pub/media/", "media@main:pub/media", "--project", "acme/shop",
-		"--s3-endpoint", "https://s3.gra.io.cloud.ovh.net", "--s3-region", "gra", "--delete", "--checkers", "64")
-	if err == nil || !strings.Contains(err.Error(), "1 file failed") {
+	if _, err := run(t, "", "files", "upload", "--from-s3", "/shop-media/pub/media/", "media@main:pub/media/", "--project", "acme/shop",
+		"--s3-endpoint", "https://s3.gra.io.cloud.ovh.net", "--s3-region", "gra", "--delete", "--checkers", "64"); err != nil {
 		t.Fatalf("upload: %v", err)
 	}
-	args, _ := os.ReadFile(record)
-	lines := strings.Split(strings.TrimSpace(string(args)), "\n")
-	if lines[0] != "sync" || lines[1] != "source:shop-media/pub/media" || lines[2] != "deployyy:data/pub/media" || !slices.Contains(lines, "64") {
-		t.Errorf("rclone ran with %q", lines)
+	source, _ := started["source"].(map[string]any)
+	want := `{"accessKeyId":"OVHKEY","bucket":"shop-media","checkers":64,"delete":true,"endpoint":"https://s3.gra.io.cloud.ovh.net","folder":"pub/media","path":"pub/media","region":"gra","secretAccessKey":"ovh-secret","transfers":16}`
+	if got, _ := json.Marshal(source); string(got) != want || started["location"] != "media@main" || started["access"] != "WRITE" {
+		t.Errorf("start %v\nsource %s\nwant   %s", started, got, want)
 	}
-	if slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, "ovh-secret") }) {
-		t.Errorf("the key of the bucket is an argument: %q", lines)
-	}
-	if last := (*updates)[len(*updates)-1]; last["end"] != true {
-		t.Errorf("the transfer ends: %v", last)
+	reads, phase = 0, "FAILED"
+	if _, err := run(t, "", "files", "upload", "--from-s3", "shop-media", "media@main:", "--project", "acme/shop"); err == nil || err.Error() != "4788 files copied, 4.2 GB" {
+		t.Errorf("a failed copy ends with its sentence: %v", err)
 	}
 	if _, err := run(t, "", "files", "upload", "./media", "--from-s3", "shop-media", "media@main:pub/media", "--project", "acme/shop"); err == nil {
 		t.Error("two sources")
 	}
-}
-
-// bucketSource names the provider by the endpoint and sets the region.
-func TestBucketSourceRemote(t *testing.T) {
-	t.Setenv("AWS_ACCESS_KEY_ID", "key")
-	t.Setenv("AWS_SECRET_ACCESS_KEY", "secret")
-	env, _ := bucketSource{path: "b/p"}.env()
-	if !slices.Contains(env, "RCLONE_CONFIG_SOURCE_PROVIDER=AWS") {
-		t.Errorf("without an endpoint: %q", env)
-	}
-	env, _ = bucketSource{path: "b", endpoint: "https://s3.example.test", region: "gra"}.env()
-	for _, want := range []string{"RCLONE_CONFIG_SOURCE_PROVIDER=Other", "RCLONE_CONFIG_SOURCE_ENDPOINT=https://s3.example.test", "RCLONE_CONFIG_SOURCE_REGION=gra", "RCLONE_CONFIG_SOURCE_SECRET_ACCESS_KEY=secret"} {
-		if !slices.Contains(env, want) {
-			t.Errorf("%s missing: %q", want, env)
-		}
-	}
-	if _, err := (bucketSource{path: "/"}).env(); err == nil {
+	if _, err := run(t, "", "files", "upload", "--from-s3", "/", "media@main:pub/media", "--project", "acme/shop"); err == nil {
 		t.Error("an empty bucket")
 	}
 }

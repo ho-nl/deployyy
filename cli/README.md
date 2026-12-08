@@ -96,7 +96,7 @@
    | Option | Use |
    | --- | --- |
    | `--from deploy@shop.example.com:/var/www/storage/app/beeld` | Copies from a server over your own SSH. The CLI places rclone and the keys of the transfer in a temporary folder on the server, runs the copy there, and removes the folder. The server needs no CLI. |
-   | `--from-s3 shop-media/pub/media` | Copies from a bucket and a path of an S3 store. The CLI reads the keys of the store from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. The files pass through this computer. |
+   | `--from-s3 shop-media/pub/media` | Copies from a bucket and a path of an S3 store. The CLI reads the keys of the store from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` and starts the transfer with them. Deployyy runs the copy next to the location and deletes the keys at the end. The CLI prints the progress until the copy ends. Ctrl-C stops the copy. The store answers on port 443. |
    | `--s3-endpoint https://s3.gra.io.cloud.ovh.net` | The endpoint of the S3 store of `--from-s3`. Without the option, AWS. |
    | `--s3-region gra` | The region of the S3 store of `--from-s3`. |
    | `--prepare` | Prints the commands for a server that you reach in another way. The first argument is the path on that server. |

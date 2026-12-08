@@ -45,7 +45,7 @@ func filesCommand() *cobra.Command {
 		Use:   "upload <source> [<location>:<path>]",
 		Short: "Copy files to a location of a project, or upload a file to the Files area",
 		Long: `Copies a local file or folder to a location of a project, such as images:storage/app/beeld. A second run copies only new and changed files.
-With --from, the copy runs on a server that you reach over SSH. With --from-s3, the CLI copies from an S3 bucket with the keys in AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.
+With --from, the copy runs on a server that you reach over SSH. With --from-s3, Deployyy copies from an S3 bucket next to the location, with the keys in AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, and the CLI prints the progress. Ctrl-C stops the copy.
 With --prepare, the CLI prints the commands for a server without the CLI.
 With one argument and --path, the CLI uploads one file to the Files area in parts and prints the ID of the stored file.`,
 		Example: `  deployyy files upload ./beeld images:storage/app/beeld --project acme/shop
@@ -84,13 +84,11 @@ With one argument and --path, the CLI uploads one file to the Files area in part
 			case (upload.from != "" || upload.bucket.path != "") && source != "", upload.from != "" && upload.bucket.path != "":
 				return errors.New("Name the source once: as an argument, with --from or with --from-s3")
 			case upload.bucket.path != "":
-				bucket, err := upload.bucket.env()
+				source, err := upload.bucket.input(path, upload)
 				if err != nil {
 					return err
 				}
-				return runTransfer(ctx, upload.project, location, "WRITE", func(c transferConnection, read func(io.Reader) copyReport) error {
-					return runLocal(ctx, c, read, bucket, append([]string{verb, bucketRemote + ":" + strings.Trim(upload.bucket.path, "/"), c.remote(path)}, copyFlags(upload.transfers, upload.checkers)...)...)
-				})
+				return runSourceCopy(ctx, upload.project, location, source)
 			case upload.from != "":
 				server, remotePath, found := strings.Cut(upload.from, ":")
 				if !found || remotePath == "" {

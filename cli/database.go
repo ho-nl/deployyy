@@ -98,7 +98,7 @@ When the import asks for the values of the imported data, the CLI sends each --v
 			if err != nil {
 				return err
 			}
-			return followImport(ctx, environment, target.ID, created.DatabaseImport.Change.ID, values)
+			return followImport(ctx, environment, created.DatabaseImport.Change.ID, values)
 		},
 	}
 	load.Flags().StringVar(&environment, "environment", "", "the environment as <team>/<project>/<app>/<branch>")
@@ -310,7 +310,7 @@ func changeLink(environment, changeID string) string {
 }
 
 // Prints the console address of the import, each new sentence of the import and of each step that runs or waits until the import ends, answers its INPUT step, and prints how to approve the switch.
-func followImport(ctx context.Context, environment, environmentID, changeID string, values map[string]string) error {
+func followImport(ctx context.Context, environment, changeID string, values map[string]string) error {
 	said, asked, answered := "", false, false
 	steps := map[string]string{}
 	fmt.Fprintf(os.Stderr, "Import: %s\n", changeLink(environment, changeID))
@@ -332,7 +332,7 @@ func followImport(ctx context.Context, environment, environmentID, changeID stri
 					}
 				}
 				Actions *struct {
-					Command struct{ Allowed bool }
+					Approve struct{ Allowed bool }
 					Answer  struct{ Allowed bool }
 				}
 			}
@@ -370,7 +370,7 @@ func followImport(ctx context.Context, environment, environmentID, changeID stri
         }
       }
       actions {
-        command(command: APPROVE_CUTOVER) {
+        approve {
           allowed
         }
         answer {
@@ -413,9 +413,9 @@ func followImport(ctx context.Context, environment, environmentID, changeID stri
 				answered = true
 			}
 		}
-		if read.Node.Actions != nil && read.Node.Actions.Command.Allowed && !asked {
+		if read.Node.Actions != nil && read.Node.Actions.Approve.Allowed && !asked {
 			asked = true
-			fmt.Fprintf(os.Stderr, "The import waits for an approval. Approve it in the console, or run:\n\n  deployyy graphql 'mutation ($input: EnvironmentImportCommandInput!) { environmentImportCommand(input: $input) { change { __typename } } }' -v 'input={\"environmentId\":\"%s\",\"changeId\":\"%s\",\"command\":\"APPROVE_CUTOVER\"}'\n\n", environmentID, changeID)
+			fmt.Fprintf(os.Stderr, "The import waits for an approval. Approve it in the console, or run:\n\n  deployyy graphql 'mutation ($input: ChangeApproveInput!) { changeApprove(input: $input) { changes { __typename } } }' -v 'input={\"ids\":[\"%s\"]}'\n\n", changeID)
 		}
 		switch {
 		case status.Phase == "SUCCEEDED":

@@ -683,6 +683,56 @@ func TestFilesUploadFromAServer(t *testing.T) {
 	}
 }
 
+// --from-s3 copies from the bucket of another S3 store with the keys of the environment, never with keys in the arguments.
+func TestFilesUploadFromABucket(t *testing.T) {
+	record, _, updates := transferAPI(t)
+	t.Setenv("AWS_ACCESS_KEY_ID", "")
+	_, err := run(t, "", "files", "upload", "--from-s3", "shop-media/pub/media", "media@main:pub/media", "--project", "acme/shop")
+	if err == nil || err.Error() != "Set the keys of the S3 store in AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY" {
+		t.Fatalf("upload without keys: %v", err)
+	}
+	t.Setenv("AWS_ACCESS_KEY_ID", "OVHKEY")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "ovh-secret")
+	_, err = run(t, "", "files", "upload", "--from-s3", "/shop-media/pub/media/", "media@main:pub/media", "--project", "acme/shop",
+		"--s3-endpoint", "https://s3.gra.io.cloud.ovh.net", "--s3-region", "gra", "--delete", "--checkers", "64")
+	if err == nil || !strings.Contains(err.Error(), "1 file failed") {
+		t.Fatalf("upload: %v", err)
+	}
+	args, _ := os.ReadFile(record)
+	lines := strings.Split(strings.TrimSpace(string(args)), "\n")
+	if lines[0] != "sync" || lines[1] != "source:shop-media/pub/media" || lines[2] != "deployyy:data/pub/media" || !slices.Contains(lines, "64") {
+		t.Errorf("rclone ran with %q", lines)
+	}
+	if slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, "ovh-secret") }) {
+		t.Errorf("the key of the bucket is an argument: %q", lines)
+	}
+	if last := (*updates)[len(*updates)-1]; last["end"] != true {
+		t.Errorf("the transfer ends: %v", last)
+	}
+	if _, err := run(t, "", "files", "upload", "./media", "--from-s3", "shop-media", "media@main:pub/media", "--project", "acme/shop"); err == nil {
+		t.Error("two sources")
+	}
+}
+
+// bucketSource names the provider by the endpoint and sets the region.
+func TestBucketSourceRemote(t *testing.T) {
+	t.Setenv("AWS_ACCESS_KEY_ID", "key")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "secret")
+	env, _ := bucketSource{path: "b/p"}.env()
+	if !slices.Contains(env, "RCLONE_CONFIG_SOURCE_PROVIDER=AWS") {
+		t.Errorf("without an endpoint: %q", env)
+	}
+	env, _ = bucketSource{path: "b", endpoint: "https://s3.example.test", region: "gra"}.env()
+	for _, want := range []string{"RCLONE_CONFIG_SOURCE_PROVIDER=Other", "RCLONE_CONFIG_SOURCE_ENDPOINT=https://s3.example.test", "RCLONE_CONFIG_SOURCE_REGION=gra", "RCLONE_CONFIG_SOURCE_SECRET_ACCESS_KEY=secret"} {
+		if !slices.Contains(env, want) {
+			t.Errorf("%s missing: %q", want, env)
+		}
+	}
+	if _, err := (bucketSource{path: "/"}).env(); err == nil {
+		t.Error("an empty bucket")
+	}
+}
+
 func TestLocationPath(t *testing.T) {
 	for argument, want := range map[string]string{
 		"images:storage/app/beeld/": "images storage/app/beeld true",
@@ -847,5 +897,103 @@ func TestLogsPrintsTheFirstPageBeforeTheNextPageArrives(t *testing.T) {
 	rest, _ := io.ReadAll(lines)
 	if err := <-done; err != nil || first != "10:00 INFO     web oldest\n" || string(rest) != "10:00 INFO     web newest\n" {
 		t.Errorf("logs: %v, first %q, rest %q", err, first, rest)
+	}
+}
+
+// stderr runs the CLI and returns its standard error.
+func stderr(t *testing.T, input string, args ...string) (string, error) {
+	t.Helper()
+	saved := os.Stderr
+	defer func() { os.Stderr = saved }()
+	read, write, _ := os.Pipe()
+	os.Stderr = write
+	printed := make(chan string)
+	go func() {
+		all, _ := io.ReadAll(read)
+		printed <- string(all)
+	}()
+	_, err := run(t, input, args...)
+	write.Close()
+	return <-printed, err
+}
+
+// A shell that does not open in time is cancelled, and the CLI names what the shell waits for and the change.
+func TestShellStopsWhenItDoesNotOpen(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("DEPLOYYY_TOKEN", "token")
+	pollEvery, shellWait = time.Millisecond, 20*time.Millisecond
+	t.Cleanup(func() { pollEvery, shellWait = time.Second, 5*time.Minute })
+	cancelled := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct{ Query string }
+		json.NewDecoder(r.Body).Decode(&request)
+		switch {
+		case strings.Contains(request.Query, "teams(filter"):
+			io.WriteString(w, `{"data":{"viewer":{"teams":{"nodes":[{"projects":{"nodes":[{"apps":{"nodes":[{"environments":{"nodes":[{"id":"environment-1","level":"PROD","actions":{"shellCreate":{"allowed":true}}}]}}]}}]}}]}}}}`)
+		case strings.Contains(request.Query, "environmentShellCreate"):
+			io.WriteString(w, `{"data":{"environmentShellCreate":{"changeId":"gid://deployyy/CommandRun/shop-main/cmd-1"}}}`)
+		case strings.Contains(request.Query, "changeCancel"):
+			cancelled = true
+			io.WriteString(w, `{"data":{"changeCancel":{"change":{"id":"x"}}}}`)
+		case strings.Contains(request.Query, "node(id"):
+			io.WriteString(w, `{"data":{"node":{"status":{"phase":"PENDING","message":"Waiting for the data move of environment main to finish."},"actions":{"shellAttach":{"allowed":false}}}}}`)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("DEPLOYYY_API", server.URL)
+	printed, err := stderr(t, "bin/magento cache:flush\n", "shell", "acme/shop/magento/main")
+	want := "The shell did not open in time and is cancelled. Waiting for the data move of environment main to finish. See " + server.URL + "/acme/shop/magento/main/~/changes?change=gid%3A%2F%2Fdeployyy%2FCommandRun%2Fshop-main%2Fcmd-1"
+	if err == nil || err.Error() != want || !cancelled {
+		t.Fatalf("shell: %v, cancelled %v", err, cancelled)
+	}
+	if !strings.Contains(printed, "Waiting for the data move of environment main to finish.\n") {
+		t.Errorf("the CLI prints the waiting sentence: %q", printed)
+	}
+}
+
+// An import prints the address of the change and each sentence of a step that waits, such as an approval.
+func TestDatabaseImportPrintsWhatItWaitsFor(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("DEPLOYYY_TOKEN", "token")
+	pollEvery = time.Millisecond
+	polls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct{ Query string }
+		json.NewDecoder(r.Body).Decode(&request)
+		switch {
+		case strings.Contains(request.Query, "environments(filter"):
+			io.WriteString(w, `{"data":{"viewer":{"teams":{"nodes":[{"projects":{"nodes":[{"id":"project-1","apps":{"nodes":[{"environments":{"nodes":[{"id":"environment-1","level":"PROD","status":{"services":[{"kind":"DATABASE","name":"db"}]}}]}}]}}]}}]}}}}`)
+		case strings.Contains(request.Query, "files(folder"):
+			io.WriteString(w, `{"data":{"node":{"files":{"nodes":[{"id":"file-1","fileName":"imports/prod.sql.gz","status":{"phase":"Ready"}}]}}}}`)
+		case strings.Contains(request.Query, "databaseImport(input"):
+			io.WriteString(w, `{"data":{"databaseImport":{"change":{"id":"gid://deployyy/DatabaseImport/shop-main/import-1"}}}}`)
+		case strings.Contains(request.Query, "on DatabaseImport"):
+			polls++
+			phase, ask := "RUNNING", `{"kind":"APPROVAL","name":"cutover","sentence":"**Owner approval** required","startedAt":"2026-12-08T10:00:00Z","finishedAt":null}`
+			if polls > 2 {
+				phase = "SUCCEEDED"
+			}
+			fmt.Fprintf(w, `{"data":{"node":{"status":{"phase":%q,"message":"The database import into main needs an approval to load the file into the running database.","steps":[%s]},"actions":{"command":{"allowed":false},"answer":{"allowed":false}}}}}`, phase, ask)
+		default:
+			t.Errorf("unexpected query %s", request.Query)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("DEPLOYYY_API", server.URL)
+	printed, err := stderr(t, "", "database", "import", "imports/prod.sql.gz", "--environment", "acme/shop/magento/main", "--into-running")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"Import: " + server.URL + "/acme/shop/magento/main/~/changes?change=gid%3A%2F%2Fdeployyy%2FDatabaseImport%2Fshop-main%2Fimport-1\n",
+		" The database import into main needs an approval to load the file into the running database.\n",
+		" Owner approval required\n",
+	} {
+		if !strings.Contains(printed, want) {
+			t.Errorf("standard error lacks %q: %q", want, printed)
+		}
+	}
+	if strings.Count(printed, "Owner approval required") != 1 {
+		t.Errorf("the sentence of a step prints once: %q", printed)
 	}
 }

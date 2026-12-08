@@ -292,8 +292,37 @@ func copyFlags(transfers, checkers int) []string {
 // The options of a transfer command.
 type transferOptions struct {
 	project, from       string
+	bucket              bucketSource
 	mirror, prepare     bool
 	transfers, checkers int
+}
+
+// The name of the rclone remote of the S3 store of --from-s3.
+const bucketRemote = "source"
+
+// bucketSource is an S3 store of another provider. The keys come from the environment, so they stay out of the command line and the shell history.
+type bucketSource struct{ path, endpoint, region string }
+
+// env is the rclone remote of the store.
+func (b bucketSource) env() ([]string, error) {
+	key, secret := os.Getenv("AWS_ACCESS_KEY_ID"), os.Getenv("AWS_SECRET_ACCESS_KEY")
+	if key == "" || secret == "" {
+		return nil, errors.New("Set the keys of the S3 store in AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY")
+	}
+	if strings.Trim(b.path, "/") == "" {
+		return nil, errors.New("Name the source as --from-s3 <bucket>/<path>")
+	}
+	prefix := "RCLONE_CONFIG_" + strings.ToUpper(bucketRemote) + "_"
+	env := []string{prefix + "TYPE=s3", prefix + "ACCESS_KEY_ID=" + key, prefix + "SECRET_ACCESS_KEY=" + secret, prefix + "NO_CHECK_BUCKET=true"}
+	if b.endpoint == "" {
+		env = append(env, prefix+"PROVIDER=AWS")
+	} else {
+		env = append(env, prefix+"PROVIDER=Other", prefix+"ENDPOINT="+b.endpoint)
+	}
+	if b.region != "" {
+		env = append(env, prefix+"REGION="+b.region)
+	}
+	return env, nil
 }
 
 func (o *transferOptions) flags(command *cobra.Command) {
@@ -355,15 +384,15 @@ func runTransfer(ctx context.Context, project, location, access string, run func
 	return nil
 }
 
-// runLocal runs the local rclone with arguments and the keys of connection.
-func runLocal(ctx context.Context, connection transferConnection, read func(io.Reader) copyReport, arguments ...string) error {
+// runLocal runs the local rclone with arguments, the keys of connection and the remotes of env.
+func runLocal(ctx context.Context, connection transferConnection, read func(io.Reader) copyReport, env []string, arguments ...string) error {
 	program, err := rcloneProgram(ctx, rcloneLocalPlatform())
 	if err != nil {
 		return err
 	}
 	command := exec.CommandContext(ctx, program, arguments...)
 	command.Env = append(os.Environ(), connection.env()...)
-	command.Env = append(command.Env, "RCLONE_CONFIG="+os.DevNull)
+	command.Env = append(append(command.Env, env...), "RCLONE_CONFIG="+os.DevNull)
 	stderr, err := command.StderrPipe()
 	if err != nil {
 		return err

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -97,7 +98,7 @@ When the import asks for the values of the imported data, the CLI sends each --v
 			if err != nil {
 				return err
 			}
-			return followImport(ctx, target.ID, created.DatabaseImport.Change.ID, values)
+			return followImport(ctx, environment, target.ID, created.DatabaseImport.Change.ID, values)
 		},
 	}
 	load.Flags().StringVar(&environment, "environment", "", "the environment as <team>/<project>/<app>/<branch>")
@@ -303,16 +304,24 @@ func answerInput(ctx context.Context, changeID string, input stepInput, values m
 	return err
 }
 
-// Prints each new sentence of the import until it ends, answers its INPUT step, and prints how to approve the switch.
-func followImport(ctx context.Context, environmentID, changeID string, values map[string]string) error {
+// changeLink is the address of the change in the console, on the Changes page of the environment <team>/<project>/<app>/<branch>.
+func changeLink(environment, changeID string) string {
+	return apiOrigin() + "/" + environment + "/~/changes?change=" + url.QueryEscape(changeID)
+}
+
+// Prints the console address of the import, each new sentence of the import and of each step that runs or waits until the import ends, answers its INPUT step, and prints how to approve the switch.
+func followImport(ctx context.Context, environment, environmentID, changeID string, values map[string]string) error {
 	said, asked, answered := "", false, false
+	steps := map[string]string{}
+	fmt.Fprintf(os.Stderr, "Import: %s\n", changeLink(environment, changeID))
 	for {
 		read, err := query[struct {
 			Node *struct {
 				Status *struct {
 					Phase, Message string
 					Steps          []struct {
-						Kind       string
+						Kind, Name string
+						Sentence   string
 						StartedAt  *string
 						FinishedAt *string
 						Activity   *struct {
@@ -336,6 +345,8 @@ func followImport(ctx context.Context, environmentID, changeID string, values ma
         ... on DatabaseImportStatus {
           steps {
             kind
+            name
+            sentence
             startedAt
             finishedAt
             activity {
@@ -385,6 +396,14 @@ func followImport(ctx context.Context, environmentID, changeID string, values ma
 		if line != said {
 			said = line
 			fmt.Fprintf(os.Stderr, "%s %s\n", time.Now().UTC().Format(time.RFC3339), line)
+		}
+		// A step that waits names who acts, such as an owner who approves the load.
+		for _, step := range status.Steps {
+			sentence := strings.ReplaceAll(step.Sentence, "**", "")
+			if step.StartedAt != nil && step.FinishedAt == nil && sentence != "" && sentence != steps[step.Name] && sentence != line {
+				steps[step.Name] = sentence
+				fmt.Fprintf(os.Stderr, "%s %s\n", time.Now().UTC().Format(time.RFC3339), sentence)
+			}
 		}
 		for _, step := range status.Steps {
 			if step.Kind == "INPUT" && step.StartedAt != nil && step.FinishedAt == nil && step.Input != nil && !answered && read.Node.Actions != nil && read.Node.Actions.Answer.Allowed {

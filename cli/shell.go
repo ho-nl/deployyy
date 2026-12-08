@@ -31,10 +31,13 @@ type ability struct {
 	Message string
 }
 
+// How long the CLI waits for a shell to open.
+var shellWait = 5 * time.Minute
+
 // The terminal service closes with this code when the remote shell exits.
 const closeExited websocket.StatusCode = 4001
 
-// The shell opens on a copy of the environment, or on the running instance with this name.
+// The shell opens on a new instance of the environment, or on the running instance with this name.
 func shellInput(instance string) any {
 	if instance == "" {
 		return nil
@@ -47,7 +50,7 @@ func shellCommand() *cobra.Command {
 	command := &cobra.Command{
 		Use:   "shell <team>/<project>/<app>/<branch>",
 		Short: "Open a shell in an environment",
-		Long:  "Opens a shell in a copy of the environment, with the build, the variables and the shared files of the environment. With commands on standard input, the shell runs the commands, prints their output and exits with the status of the last command. The copy stays for 15 minutes after the terminal or the script disconnects, so the next commands start at once.",
+		Long:  "Opens a shell in a new instance of the environment, with the build, the variables and the shared files of the environment. With commands on standard input, the shell runs the commands, prints their output and exits with the status of the last command. The instance stays for 15 minutes after the terminal or the script disconnects, so the next commands start at once. A shell that does not open within 5 minutes is cancelled.",
 		Example: `  deployyy shell acme/shop/magento/main
   echo 'bin/magento indexer:status' | deployyy shell acme/shop/magento/main`,
 		Args: cobra.ExactArgs(1),
@@ -157,7 +160,17 @@ func shellCommand() *cobra.Command {
 			change := created.EnvironmentShellCreate.ChangeID
 
 			said := ""
-			for {
+			cancelShell := func(ctx context.Context) error {
+				_, err := query[struct{}](ctx, `mutation ($input: ChangeCancelInput!) {
+  changeCancel(input: $input) {
+    change {
+      id
+    }
+  }
+}`, map[string]any{"input": map[string]any{"id": change}})
+				return err
+			}
+			for deadline := time.Now().Add(shellWait); ; {
 				shell, err := query[struct {
 					Node *struct {
 						Status  *struct{ Phase, Message string }
@@ -198,20 +211,21 @@ func shellCommand() *cobra.Command {
 						fmt.Fprintln(os.Stderr, said)
 					}
 				}
+				if time.Now().After(deadline) {
+					// A shell that waits longer waits for work of the environment, such as a data move. The CLI stops and says what the shell waits for.
+					if err := cancelShell(context.WithoutCancel(ctx)); err != nil {
+						return err
+					}
+					return fmt.Errorf("The shell did not open in time and is cancelled. %s", strings.TrimSpace(said+" See "+changeLink(args[0], change)))
+				}
 				select {
 				case <-ctx.Done():
-					// A stopped wait cancels the shell, so no copy starts later.
-					if _, err := query[struct{}](context.WithoutCancel(ctx), `mutation ($input: ChangeCancelInput!) {
-  changeCancel(input: $input) {
-    change {
-      id
-    }
-  }
-}`, map[string]any{"input": map[string]any{"id": change}}); err != nil {
+					// A stopped wait cancels the shell, so no instance starts later.
+					if err := cancelShell(context.WithoutCancel(ctx)); err != nil {
 						return err
 					}
 					return ctx.Err()
-				case <-time.After(time.Second):
+				case <-time.After(pollEvery):
 				}
 			}
 

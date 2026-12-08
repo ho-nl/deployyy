@@ -38,7 +38,9 @@
    deployyy shell acme/shop/magento/main
    ```
 
-   The shell runs in a copy of the environment, with the build, the variables and the shared files of the environment. The CLI asks for a confirmation on a production environment. Each terminal window on your machine has its own terminal in the shell, so a script or a second window does not take over your terminal. `exit` in the last terminal ends the copy at once.
+   The shell runs in a new instance of the environment, with the build, the variables and the shared files of the environment. The CLI names a production environment before the shell starts. Each terminal window on your machine has its own terminal in the shell, so a script or a second window does not take over your terminal. `exit` in the last terminal ends the instance at once.
+
+   The CLI prints what the shell waits for, such as a wake or a data move of the environment. A shell that does not open within 5 minutes is cancelled, and the CLI prints the address of the shell in the console.
 
    `--instance <name>` opens the shell on a running instance. `Environment.instances` of the API lists the names.
 
@@ -48,9 +50,8 @@
    echo 'bin/magento indexer:status' | deployyy shell acme/shop/magento/main
    ```
 
-   The copy stays for 15 minutes after the script or a terminal disconnects, so the next script starts at once. Each script types in the terminal `script` of the shell: scripts within 5 minutes continue with the same working directory and variables. Ctrl-C stops the running script.
+   The instance stays for 15 minutes after the script or a terminal disconnects, so the next script starts at once. Each script types in the terminal `script` of the shell: scripts within 5 minutes continue with the same working directory and variables. Ctrl-C stops the running script.
 
-   The CLI refuses a script on a production environment: a shell on production needs a typed confirmation.
 
 6. Print the log lines of an environment, or of each environment below a team, a project or an app:
 
@@ -121,7 +122,7 @@
    deployyy database import backup.sql.gz --environment acme/shop/laravel/preview-1 --into-running
    ```
 
-   A local file goes to the folder `imports` of the Files area first. Any other argument names a stored file by its path in the Files area, such as `imports/backup.sql.gz`. The CLI imports into the database service of the environment, prints each step of the import and exits with 1 when the import fails. When the import asks for the values of the imported data, the CLI sends each `-v` value that the import asks for, and asks for each other value on the terminal. An import that waits for an approval prints the command that approves it.
+   A local file goes to the folder `imports` of the Files area first. Any other argument names a stored file by its path in the Files area, such as `imports/backup.sql.gz`. The CLI imports into the database service of the environment, prints each step of the import and exits with 1 when the import fails. When the import asks for the values of the imported data, the CLI sends each `-v` value that the import asks for, and asks for each other value on the terminal. The CLI prints the address of the import in the console, and each sentence of a step that waits, such as `Owner approval required`. An import that waits for an approval prints the command that approves it.
 
    | Option | Use |
    | --- | --- |

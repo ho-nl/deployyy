@@ -45,10 +45,12 @@ func filesCommand() *cobra.Command {
 		Use:   "upload <source> [<location>:<path>]",
 		Short: "Copy files to a location of a project, or upload a file to the Files area",
 		Long: `Copies a local file or folder to a location of a project, such as images:storage/app/beeld. A second run copies only new and changed files.
-With --from, the copy runs on a server that you reach over SSH. With --prepare, the CLI prints the commands for a server without the CLI.
+With --from, the copy runs on a server that you reach over SSH. With --from-s3, the CLI copies from an S3 bucket with the keys in AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.
+With --prepare, the CLI prints the commands for a server without the CLI.
 With one argument and --path, the CLI uploads one file to the Files area in parts and prints the ID of the stored file.`,
 		Example: `  deployyy files upload ./beeld images:storage/app/beeld --project acme/shop
   deployyy files upload --from deploy@shop.example.com:/var/www/storage/app/beeld images:storage/app/beeld --project acme/shop
+  AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=… deployyy files upload --from-s3 shop-media/pub/media media@main:pub/media --s3-endpoint https://s3.gra.io.cloud.ovh.net --s3-region gra --project acme/shop
   deployyy files upload --prepare /var/www/storage/app/beeld images:storage/app/beeld --project acme/shop
   deployyy files upload backup.sql.gz --project acme/shop --path imports`,
 		Args: cobra.RangeArgs(1, 2),
@@ -79,8 +81,16 @@ With one argument and --path, the CLI uploads one file to the Files area in part
 				verb = "sync"
 			}
 			switch {
-			case upload.from != "" && source != "":
-				return errors.New("Name the source once: as an argument or with --from")
+			case (upload.from != "" || upload.bucket.path != "") && source != "", upload.from != "" && upload.bucket.path != "":
+				return errors.New("Name the source once: as an argument, with --from or with --from-s3")
+			case upload.bucket.path != "":
+				bucket, err := upload.bucket.env()
+				if err != nil {
+					return err
+				}
+				return runTransfer(ctx, upload.project, location, "WRITE", func(c transferConnection, read func(io.Reader) copyReport) error {
+					return runLocal(ctx, c, read, bucket, append([]string{verb, bucketRemote + ":" + strings.Trim(upload.bucket.path, "/"), c.remote(path)}, copyFlags(upload.transfers, upload.checkers)...)...)
+				})
 			case upload.from != "":
 				server, remotePath, found := strings.Cut(upload.from, ":")
 				if !found || remotePath == "" {
@@ -90,7 +100,7 @@ With one argument and --path, the CLI uploads one file to the Files area in part
 					return runRemote(ctx, server, c, read, append([]string{verb, remotePath, c.remote(path)}, copyFlags(upload.transfers, upload.checkers)...)...)
 				})
 			case source == "":
-				return errors.New("Name the source: a local path, --from <user>@<host>:<path>, or a path with --prepare")
+				return errors.New("Name the source: a local path, --from <user>@<host>:<path>, --from-s3 <bucket>/<path>, or a path with --prepare")
 			case upload.prepare:
 				projectID, err := projectID(ctx, upload.project)
 				if err != nil {
@@ -105,7 +115,7 @@ With one argument and --path, the CLI uploads one file to the Files area in part
 				return nil
 			}
 			return runTransfer(ctx, upload.project, location, "WRITE", func(c transferConnection, read func(io.Reader) copyReport) error {
-				return runLocal(ctx, c, read, append([]string{verb, source, c.remote(path)}, copyFlags(upload.transfers, upload.checkers)...)...)
+				return runLocal(ctx, c, read, nil, append([]string{verb, source, c.remote(path)}, copyFlags(upload.transfers, upload.checkers)...)...)
 			})
 		},
 	}
@@ -113,6 +123,9 @@ With one argument and --path, the CLI uploads one file to the Files area in part
 	uploadCommand.Flags().StringVar(&folder, "path", "", "the folder in the Files area")
 	uploadCommand.Flags().StringVar(&upload.from, "from", "", "copy from <user>@<host>:<path> over your own SSH")
 	uploadCommand.Flags().BoolVar(&upload.prepare, "prepare", false, "print the commands for a server without the CLI")
+	uploadCommand.Flags().StringVar(&upload.bucket.path, "from-s3", "", "copy from <bucket>/<path> of an S3 store, with the keys in AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY")
+	uploadCommand.Flags().StringVar(&upload.bucket.endpoint, "s3-endpoint", "", "the endpoint of the S3 store of --from-s3, such as https://s3.gra.io.cloud.ovh.net. Without the option, AWS")
+	uploadCommand.Flags().StringVar(&upload.bucket.region, "s3-region", "", "the region of the S3 store of --from-s3")
 
 	var download transferOptions
 	downloadCommand := &cobra.Command{
@@ -132,7 +145,7 @@ With one argument and --path, the CLI uploads one file to the Files area in part
 			}
 			ctx := command.Context()
 			return runTransfer(ctx, download.project, location, "READ", func(c transferConnection, read func(io.Reader) copyReport) error {
-				return runLocal(ctx, c, read, append([]string{verb, c.remote(path), args[1]}, copyFlags(download.transfers, download.checkers)...)...)
+				return runLocal(ctx, c, read, nil, append([]string{verb, c.remote(path), args[1]}, copyFlags(download.transfers, download.checkers)...)...)
 			})
 		},
 	}

@@ -683,6 +683,56 @@ func TestFilesUploadFromAServer(t *testing.T) {
 	}
 }
 
+// --from-s3 copies from the bucket of another S3 store with the keys of the environment, never with keys in the arguments.
+func TestFilesUploadFromABucket(t *testing.T) {
+	record, _, updates := transferAPI(t)
+	t.Setenv("AWS_ACCESS_KEY_ID", "")
+	_, err := run(t, "", "files", "upload", "--from-s3", "shop-media/pub/media", "media@main:pub/media", "--project", "acme/shop")
+	if err == nil || err.Error() != "Set the keys of the S3 store in AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY" {
+		t.Fatalf("upload without keys: %v", err)
+	}
+	t.Setenv("AWS_ACCESS_KEY_ID", "OVHKEY")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "ovh-secret")
+	_, err = run(t, "", "files", "upload", "--from-s3", "/shop-media/pub/media/", "media@main:pub/media", "--project", "acme/shop",
+		"--s3-endpoint", "https://s3.gra.io.cloud.ovh.net", "--s3-region", "gra", "--delete", "--checkers", "64")
+	if err == nil || !strings.Contains(err.Error(), "1 file failed") {
+		t.Fatalf("upload: %v", err)
+	}
+	args, _ := os.ReadFile(record)
+	lines := strings.Split(strings.TrimSpace(string(args)), "\n")
+	if lines[0] != "sync" || lines[1] != "source:shop-media/pub/media" || lines[2] != "deployyy:data/pub/media" || !slices.Contains(lines, "64") {
+		t.Errorf("rclone ran with %q", lines)
+	}
+	if slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, "ovh-secret") }) {
+		t.Errorf("the key of the bucket is an argument: %q", lines)
+	}
+	if last := (*updates)[len(*updates)-1]; last["end"] != true {
+		t.Errorf("the transfer ends: %v", last)
+	}
+	if _, err := run(t, "", "files", "upload", "./media", "--from-s3", "shop-media", "media@main:pub/media", "--project", "acme/shop"); err == nil {
+		t.Error("two sources")
+	}
+}
+
+// bucketSource names the provider by the endpoint and sets the region.
+func TestBucketSourceRemote(t *testing.T) {
+	t.Setenv("AWS_ACCESS_KEY_ID", "key")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "secret")
+	env, _ := bucketSource{path: "b/p"}.env()
+	if !slices.Contains(env, "RCLONE_CONFIG_SOURCE_PROVIDER=AWS") {
+		t.Errorf("without an endpoint: %q", env)
+	}
+	env, _ = bucketSource{path: "b", endpoint: "https://s3.example.test", region: "gra"}.env()
+	for _, want := range []string{"RCLONE_CONFIG_SOURCE_PROVIDER=Other", "RCLONE_CONFIG_SOURCE_ENDPOINT=https://s3.example.test", "RCLONE_CONFIG_SOURCE_REGION=gra", "RCLONE_CONFIG_SOURCE_SECRET_ACCESS_KEY=secret"} {
+		if !slices.Contains(env, want) {
+			t.Errorf("%s missing: %q", want, env)
+		}
+	}
+	if _, err := (bucketSource{path: "/"}).env(); err == nil {
+		t.Error("an empty bucket")
+	}
+}
+
 func TestLocationPath(t *testing.T) {
 	for argument, want := range map[string]string{
 		"images:storage/app/beeld/": "images storage/app/beeld true",

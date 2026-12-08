@@ -86,6 +86,8 @@
    deployyy files ls images:storage/app --project acme/shop
    deployyy files upload ./beeld images:storage/app/beeld --project acme/shop
    deployyy files download images:storage/app/beeld ./beeld --project acme/shop
+   AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=… deployyy files upload --from-s3 shop-media/pub/media media@main:pub/media \
+     --s3-endpoint https://s3.gra.io.cloud.ovh.net --s3-region gra --project acme/shop
    ```
 
    The CLI starts a transfer, a Change of the project, and copies with [rclone](https://rclone.org) `v1.75.2`, which it installs in its cache after a check of the SHA-256 of the release. rclone copies 16 files at a time and retries a failed file. A second run copies only new and changed files, by size and change time. The CLI ends the transfer after the copy, also after Ctrl-C. The keys of a transfer expire after one day.
@@ -93,6 +95,9 @@
    | Option | Use |
    | --- | --- |
    | `--from deploy@shop.example.com:/var/www/storage/app/beeld` | Copies from a server over your own SSH. The CLI places rclone and the keys of the transfer in a temporary folder on the server, runs the copy there, and removes the folder. The server needs no CLI. |
+   | `--from-s3 shop-media/pub/media` | Copies from a bucket and a path of an S3 store. The CLI reads the keys of the store from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. The files pass through this computer. |
+   | `--s3-endpoint https://s3.gra.io.cloud.ovh.net` | The endpoint of the S3 store of `--from-s3`. Without the option, AWS. |
+   | `--s3-region gra` | The region of the S3 store of `--from-s3`. |
    | `--prepare` | Prints the commands for a server that you reach in another way. The first argument is the path on that server. |
    | `--delete` | Deletes each file at the target that the source lacks. |
    | `--transfers 16` | The files that rclone copies at the same time. |

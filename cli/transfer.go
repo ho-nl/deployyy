@@ -345,11 +345,11 @@ func runSourceCopy(ctx context.Context, project, location string, source map[str
 	last := ""
 	for {
 		read, err := query[struct {
-			NodeRecord *struct {
+			Node *struct {
 				Status *struct{ Phase, Message string }
 			}
 		}](ctx, `query ($id: ID!) {
-  nodeRecord(id: $id) {
+  node(id: $id) {
     ... on FileTransfer {
       status {
         phase
@@ -373,10 +373,10 @@ func runSourceCopy(ctx context.Context, project, location string, source map[str
 		if err != nil {
 			return err
 		}
-		if read.NodeRecord == nil || read.NodeRecord.Status == nil {
+		if read.Node == nil || read.Node.Status == nil {
 			return fmt.Errorf("The transfer %s does not exist", id)
 		}
-		status := read.NodeRecord.Status
+		status := read.Node.Status
 		if status.Message != last && status.Message != "" {
 			last = status.Message
 			if terminal {

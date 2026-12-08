@@ -709,13 +709,13 @@ func TestFilesUploadFromABucket(t *testing.T) {
 		case strings.Contains(request.Query, "fileTransferStart"):
 			started = request.Variables["input"].(map[string]any)
 			reply(map[string]any{"fileTransferStart": map[string]any{"transfer": map[string]any{"id": "transfer-1"}}})
-		case strings.Contains(request.Query, "nodeRecord"):
+		case strings.Contains(request.Query, "node(id"):
 			reads++
 			status := map[string]any{"phase": "RUNNING", "message": "1.0 GB of 4.0 GB and 1200 of 4788 files copied"}
 			if reads > 1 {
 				status = map[string]any{"phase": phase, "message": "4788 files copied, 4.2 GB"}
 			}
-			reply(map[string]any{"nodeRecord": map[string]any{"status": status}})
+			reply(map[string]any{"node": map[string]any{"status": status}})
 		default:
 			t.Errorf("unexpected query %s", request.Query)
 		}

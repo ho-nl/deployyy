@@ -419,6 +419,16 @@ Requirements:
 - Node 20, 22 or 24, from `.nvmrc`, `.node-version` or `engines.node`.
   Default: 22. The package manager follows your lockfile: npm, Yarn or pnpm.
 
+An app in a folder of a pnpm, Yarn or npm workspace, such as `apps/web`, sets
+that folder as its root directory. The build installs at the root of the
+workspace and runs the `build` script in `apps/web`. The build sets
+`outputFileTracingRoot` to the root of the workspace if you set none, and the
+image starts `apps/web/server.js`. Node follows `.nvmrc` or `engines.node` of
+`apps/web`, else of the root of the workspace.
+
+The image serves the `/_next/static` files of the last 5 builds of the branch,
+so a browser tab of an earlier build loads its JavaScript after a release.
+
 Every variable and secret is available to `next build` and, at runtime, to
 the server in `process.env`. As on Vercel, only `NEXT_PUBLIC_*` values end up
 in the browser bundle.
@@ -482,6 +492,8 @@ your `next.config` (`.js`, `.mjs`, `.ts` or `.mts`) and adds:
   A route of the Edge Runtime, such as `middleware.ts`, uses no cache.
 - `cacheMaxMemorySize: 0`, so no instance keeps a stale copy in memory.
 - `output: 'standalone'`, if you set no `output`.
+- `outputFileTracingRoot`: the root of the workspace, for an app in a folder
+  of a workspace that sets none.
 - The commit as the build ID, if you set no `generateBuildId`.
 
 Images from `/_next/image` are not in this cache. The content delivery

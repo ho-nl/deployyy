@@ -21,6 +21,11 @@
  *                          the operator repo).
  *   output              -> 'standalone' when the project sets no output. The
  *                          runtime image runs `node server.js`.
+ *   outputFileTracingRoot -> the root of the workspace, when the app is in a
+ *                          folder of a workspace (DEPLOYYY_APP_DIR) and the
+ *                          project sets none. The standalone output then
+ *                          holds the packages of the workspace, and the
+ *                          server is <DEPLOYYY_APP_DIR>/server.js.
  *   experimental.instrumentationHook -> true on Next.js 13 and 14, which
  *                          load the instrumentation file of
  *                          inject-instrumentation.mjs only with this flag.
@@ -45,6 +50,9 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 const root = process.cwd()
+// The Dockerfile runs this step in DEPLOYYY_APP_DIR below the root of the workspace.
+const appDir = path.normalize(process.env.DEPLOYYY_APP_DIR || '.')
+const workspaceRoot = appDir === '.' ? null : path.resolve(root, ...appDir.split(path.sep).map(() => '..'))
 const HANDLER = 'deployyy-cache-handler.mjs'
 const STORE = 'deployyy-cache-store.mjs'
 
@@ -122,6 +130,7 @@ import { fileURLToPath } from 'node:url'
 
 const nextMajor = Number(createRequire(import.meta.url)('next/package.json').version.split('.')[0])
 const handler = path.join(path.dirname(fileURLToPath(import.meta.url)), '${HANDLER}')
+const workspaceRoot = ${JSON.stringify(workspaceRoot)}
 const loaded${isTs ? ': any' : ''} = (project${isTs ? ' as any' : ''}).default ?? project
 
 export default async function deployyyConfig(phase${isTs ? ': string' : ''}, ctx${isTs ? ': any' : ''}) {
@@ -132,6 +141,10 @@ export default async function deployyyConfig(phase${isTs ? ': string' : ''}, ctx
   }
   if (!config.output) config.output = 'standalone'
   if (nextMajor < 15) config.experimental = { ...config.experimental, instrumentationHook: true }
+  if (workspaceRoot && nextMajor < 15 && !config.experimental?.outputFileTracingRoot) {
+    config.experimental = { ...config.experimental, outputFileTracingRoot: workspaceRoot }
+  }
+  if (workspaceRoot && nextMajor >= 15 && !config.outputFileTracingRoot) config.outputFileTracingRoot = workspaceRoot
   if (!config.generateBuildId && process.env.DEPLOYYY_BUILD_ID) {
     const buildId = process.env.DEPLOYYY_BUILD_ID
     config.generateBuildId = () => buildId
@@ -149,5 +162,6 @@ export default async function deployyyConfig(phase${isTs ? ': string' : ''}, ctx
 fs.writeFileSync(path.join(root, wrapperName), body)
 console.log(
   `Next config: ${original ? `${original} renamed to ${projectFile}` : 'none in the project'}. ` +
-    `${wrapperName} adds cacheHandler=${HANDLER}, cacheMaxMemorySize=0 and output=standalone where unset.`,
+    `${wrapperName} adds cacheHandler=${HANDLER}, cacheMaxMemorySize=0 and output=standalone where unset` +
+    `${workspaceRoot ? `, and outputFileTracingRoot=${workspaceRoot} where unset` : ''}.`,
 )

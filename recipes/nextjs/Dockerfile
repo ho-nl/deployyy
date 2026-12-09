@@ -18,26 +18,40 @@
 #
 # Build-args (the hosted build resolves them): NODE_VERSION from package.json
 # `engines.node` or .nvmrc (20, 22 or 24); DEPLOYYY_BUILD_ID, the commit sha,
-# which becomes the Next build id unless the project sets generateBuildId.
+# which becomes the Next build id unless the project sets generateBuildId;
+# DEPLOYYY_APP_DIR, the root directory of the app inside its workspace. With
+# DEPLOYYY_APP_DIR the build context is the root of the workspace (pnpm, Yarn or
+# npm workspaces): the install runs there, the build in DEPLOYYY_APP_DIR, and
+# the runtime image starts DEPLOYYY_APP_DIR/server.js of the standalone output.
 # Build-time environment (NEXT_PUBLIC_* and GC_* values) arrives as the
 # BuildKit secret `build-env`: it is sourced for the
 # build and never stored in a layer.
+#
+# The named build context `deployyy-previous-static` holds `.next/static` and
+# `.next/static-releases.json` of the previous build of the branch. The runtime
+# image serves the static files of the last builds (carry-static.mjs), so a
+# browser tab of an earlier build loads its chunks after a release.
 ARG NODE_VERSION=22
 
 # The OpenTelemetry SDK of the Next.js server (README, "Traces"): .platform/otel.mjs with the
 # packages of .platform/otel-package.json, bundled into one file. A fixed Node.js version keeps
 # the cache of this stage independent of the project.
 FROM node:22-bookworm-slim AS otel
+ARG DEPLOYYY_APP_DIR=.
 WORKDIR /otel
-COPY .platform/otel-package.json package.json
-COPY .platform/otel-package-lock.json package-lock.json
-COPY .platform/otel.mjs otel.mjs
+COPY ${DEPLOYYY_APP_DIR}/.platform/otel-package.json package.json
+COPY ${DEPLOYYY_APP_DIR}/.platform/otel-package-lock.json package-lock.json
+COPY ${DEPLOYYY_APP_DIR}/.platform/otel.mjs otel.mjs
 RUN npm ci --ignore-scripts --no-audit --no-fund \
     && node_modules/.bin/esbuild otel.mjs --bundle --platform=node --format=esm --target=node18 \
       --main-fields=module,main --outfile=deployyy-otel.mjs \
       --banner:js="import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);"
 
+# Empty for the first build of a branch: the hosted build replaces this stage.
+FROM scratch AS deployyy-previous-static
+
 FROM node:${NODE_VERSION}-bookworm-slim AS builder
+ARG DEPLOYYY_APP_DIR=.
 ENV NEXT_TELEMETRY_DISABLED=1 COREPACK_ENABLE_DOWNLOAD_PROMPT=0 CI=1
 WORKDIR /app
 RUN corepack enable
@@ -45,6 +59,7 @@ RUN corepack enable
 # and postinstall code generation (GraphCommerce) all need more than the
 # lockfile, and a partial copy fails in ways that are hard to see.
 COPY . .
+WORKDIR /app/${DEPLOYYY_APP_DIR}
 # The platform cache handler, the Next config wrapper and the instrumentation file (docs in each file).
 RUN cp .platform/cache-handler.mjs deployyy-cache-store.mjs \
     && node .platform/inject-next-config.mjs \
@@ -55,17 +70,19 @@ RUN --mount=type=secret,id=build-env,required=false \
     set -eu; \
     if [ -f /run/secrets/build-env ]; then set -a; . /run/secrets/build-env; set +a; \
       echo "Build variables: $(sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' /run/secrets/build-env | tr '\n' ' ')"; fi; \
+    cd /app; \
     if [ -f pnpm-lock.yaml ]; then pm=pnpm; pnpm install --frozen-lockfile; \
     elif [ -f yarn.lock ]; then pm=yarn; \
       if [ "$(yarn --version | cut -d. -f1)" = "1" ]; then yarn install --frozen-lockfile; \
       else yarn install --immutable; fi; \
     elif [ -f package-lock.json ]; then pm=npm; npm ci; \
     else pm=npm; npm install; fi; \
+    cd "/app/$DEPLOYYY_APP_DIR"; \
     if node -e 'process.exit(require("./package.json").scripts?.build ? 0 : 1)'; then \
       "$pm" run build; else npx --no-install next build; fi; \
-    test -f .next/standalone/server.js || { \
-      echo "FATAL: next build produced no .next/standalone/server.js."; \
-      echo "With outputFileTracingRoot set, server.js is elsewhere. Add a Dockerfile for that layout to the application directory."; \
+    test -f ".next/standalone/$DEPLOYYY_APP_DIR/server.js" || { \
+      echo "FATAL: next build produced no .next/standalone/$DEPLOYYY_APP_DIR/server.js."; \
+      echo "Set outputFileTracingRoot to the root of the workspace, or remove outputFileTracingRoot from next.config."; \
       exit 1; }
 # Readiness is GET /api/health by default (operator compose.go; the path and
 # port are project settings there). An app without the route it is probed on
@@ -78,29 +95,36 @@ RUN if [ -e .next/server/pages/api/health.js ] || [ -e .next/server/app/api/heal
     fi
 # The prerendered routes, in the cache handler's format, for the seed image.
 RUN node .platform/seed-cache.mjs && mkdir -p public
+RUN --mount=type=bind,from=deployyy-previous-static,target=/previous \
+    node .platform/carry-static.mjs /previous/.next .next
 
 # The cache seed: extracted onto the shared cache volume by the operator's
 # per-build Job, which runs `sh`, `tar`, `sed` and `head` as uid 1001.
 FROM busybox:1.37 AS cache-seed
-COPY --from=builder --chown=1001:1001 /app/cache-seed.tar.gz /seed/cache-seed.tar.gz
+ARG DEPLOYYY_APP_DIR=.
+COPY --from=builder --chown=1001:1001 /app/${DEPLOYYY_APP_DIR}/cache-seed.tar.gz /seed/cache-seed.tar.gz
 LABEL app.deployyy.pod-security="restricted"
 USER 1001:1001
 
 FROM node:${NODE_VERSION}-bookworm-slim AS runtime
+ARG DEPLOYYY_APP_DIR=.
 ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT=3000 HOSTNAME=0.0.0.0
-WORKDIR /app
 # The server needs node only: npm, npx and corepack go (fewer packages to
 # patch, fewer findings in the image scan).
 RUN groupadd --system --gid 1001 nextjs \
     && useradd --system --uid 1001 --gid nextjs --no-create-home --shell /usr/sbin/nologin nextjs \
     && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
               /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
-COPY --from=builder --chown=1001:1001 /app/.next/standalone ./
-COPY --from=builder --chown=1001:1001 /app/.next/static ./.next/static
-COPY --from=builder --chown=1001:1001 /app/public ./public
+# The standalone output mirrors the workspace: the server is DEPLOYYY_APP_DIR/server.js.
+COPY --from=builder --chown=1001:1001 /app/${DEPLOYYY_APP_DIR}/.next/standalone /app/
+COPY --from=builder --chown=1001:1001 /app/${DEPLOYYY_APP_DIR}/.next/static /app/${DEPLOYYY_APP_DIR}/.next/static
+COPY --from=builder --chown=1001:1001 /app/${DEPLOYYY_APP_DIR}/.next/static-releases.json /app/${DEPLOYYY_APP_DIR}/.next/static-releases.json
+COPY --from=builder --chown=1001:1001 /app/${DEPLOYYY_APP_DIR}/public /app/${DEPLOYYY_APP_DIR}/public
 # The cache store, which deployyy-cache-handler.mjs imports outside the bundle (inject-next-config.mjs).
-COPY --from=builder --chown=1001:1001 /app/deployyy-cache-store.mjs ./deployyy-cache-store.mjs
+COPY --from=builder --chown=1001:1001 /app/${DEPLOYYY_APP_DIR}/deployyy-cache-store.mjs /app/${DEPLOYYY_APP_DIR}/deployyy-cache-store.mjs
 COPY --from=otel /otel/deployyy-otel.mjs /usr/local/lib/deployyy/deployyy-otel.mjs
+# The hosted build reads `.next/static` of the previous build below this directory.
+WORKDIR /app/${DEPLOYYY_APP_DIR}
 # Numeric, so the kubelet can verify runAsNonRoot without a securityContext.
 LABEL app.deployyy.pod-security="restricted"
 USER 1001:1001

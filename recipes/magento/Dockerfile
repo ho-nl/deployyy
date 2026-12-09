@@ -354,6 +354,13 @@ RUN curl -fsSL "https://github.com/axllent/mailpit/releases/download/${MAILPIT_V
     && printf 'sendmail_path = /usr/local/bin/sendmail-tagged -t\n' \
         | tee "/etc/php/${PHP_VERSION}/fpm/conf.d/zz-mailpit-sendmail.ini" \
               "/etc/php/${PHP_VERSION}/cli/conf.d/zz-mailpit-sendmail.ini" > /dev/null
+# n98-magerun2 for a shell of the environment, such as `n98-magerun2 db:query`.
+ENV N98_MAGERUN2_VERSION=10.2.0 \
+    N98_MAGERUN2_SHA256=113b3acf0b801f262657904a07f4ae6051b8d4f8e77c3b7fc327741e71bd6d7d
+RUN curl -fsSL "https://github.com/netz98/n98-magerun2/releases/download/${N98_MAGERUN2_VERSION}/n98-magerun2.phar" \
+        -o /usr/local/bin/n98-magerun2 \
+    && echo "${N98_MAGERUN2_SHA256}  /usr/local/bin/n98-magerun2" | sha256sum -c - \
+    && chmod +x /usr/local/bin/n98-magerun2
 # PHP-FPM passes each line of a worker to its own stderr up to log_limit bytes. A log
 # line of Deployyy_Platform with a stack trace is longer than the 8192 of the image.
 RUN printf '[global]\nlog_limit = 65536\n' > "/etc/php/${PHP_VERSION}/fpm/pool.d/zz-deployyy-log.conf"

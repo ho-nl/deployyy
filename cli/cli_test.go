@@ -285,10 +285,8 @@ func TestUpdate(t *testing.T) {
 	mux := http.NewServeMux()
 	server := httptest.NewServer(mux)
 	defer server.Close()
-	releases = server.URL
-	mux.HandleFunc("HEAD /latest", func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "/tag/v9.9.9", http.StatusFound)
-	})
+	releases, latestRelease = server.URL, server.URL+"/latest"
+	mux.HandleFunc("GET /latest", func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, `{"tag_name":"v9.9.9"}`) })
 	mux.HandleFunc("GET /download/v9.9.9/"+name, func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "new") })
 	mux.HandleFunc("GET /download/v9.9.9/SHA256SUMS", func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, sums) })
 

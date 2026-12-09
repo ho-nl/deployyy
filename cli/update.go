@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -22,8 +21,10 @@ import (
 
 // Each GitHub release of this repository is a release of the CLI. A test replaces the address and the program.
 var (
-	releases   = "https://github.com/ho-nl/deployyy/releases"
-	executable = os.Executable
+	releases = "https://github.com/ho-nl/deployyy/releases"
+	// The redirect of /releases/latest for a request without Accept stays on an older tag for minutes after a release. The API names the newest tag.
+	latestRelease = "https://api.github.com/repos/ho-nl/deployyy/releases/latest"
+	executable    = os.Executable
 )
 
 func download(ctx context.Context, address string) ([]byte, error) {
@@ -77,19 +78,15 @@ func updateCommand() *cobra.Command {
 				_ = os.WriteFile(file, nil, 0o600)
 			}
 
-			// GitHub redirects /releases/latest to the page of the newest tag.
-			request, err := http.NewRequestWithContext(ctx, http.MethodHead, releases+"/latest", nil)
-			if err != nil {
+			var release struct {
+				TagName string `json:"tag_name"`
+			}
+			if err := getJSON(ctx, latestRelease, &release); err != nil {
 				return err
 			}
-			response, err := (&http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}).Do(request)
-			if err != nil {
-				return err
-			}
-			response.Body.Close()
-			latest := path.Base(response.Header.Get("Location"))
-			if response.StatusCode != http.StatusFound || latest == "." {
-				return fmt.Errorf("%s/latest answered %s", releases, response.Status)
+			latest := release.TagName
+			if latest == "" {
+				return fmt.Errorf("%s names no release", latestRelease)
 			}
 			if latest == version {
 				fmt.Fprintf(os.Stderr, "deployyy %s is the newest release\n", version)

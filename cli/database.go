@@ -18,7 +18,7 @@ import (
 )
 
 func databaseCommand() *cobra.Command {
-	database := &cobra.Command{Use: "database", Short: "The database of an environment"}
+	database := &cobra.Command{Use: "database", Short: "The database of an environment", Long: "The database of an environment. deployyy shell runs a database client in the environment, such as mysql or n98-magerun2 db:query in a Magento environment."}
 	var environment, name, service string
 	var running, noSnapshot, freeze bool
 	var variables []string
@@ -31,7 +31,9 @@ Without --into-running, the import fills a new database server, checks it and sw
 
 With --into-running, the import loads into the running database server: each database of the file is replaced, and each other database stays. A snapshot of the database disk before the load is the rollback. A file without database names loads into --database, or into the main database of the app.
 
-When the import asks for the values of the imported data, the CLI sends each --variable that it asks for, and asks for each other value on the terminal.`,
+When the import asks for the values of the imported data, the CLI sends each --variable that it asks for, and asks for each other value on the terminal.
+
+The CLI prints the address of the import in the console, each step of the import and each sentence of a step that waits, such as an owner approval. An import that waits for an approval prints the command that approves it. The command exits with 1 when the import fails.`,
 		Example: `  deployyy database import shops.sql.gz --environment acme/shop/laravel/preview-1 --into-running
   deployyy database import imports/shop_9999.sql.gz --environment acme/shop/laravel/main --into-running --database shop_9999`,
 		Args: cobra.ExactArgs(1),
@@ -105,7 +107,7 @@ When the import asks for the values of the imported data, the CLI sends each --v
 	load.Flags().StringVar(&service, "service", "", "the database service of an environment with several, such as db")
 	load.Flags().BoolVar(&running, "into-running", false, "load into the running database server")
 	load.Flags().StringVar(&name, "database", "", "the database that a file without database names loads into")
-	load.Flags().BoolVar(&noSnapshot, "no-snapshot", false, "load without the snapshot of the database disk before the load")
+	load.Flags().BoolVar(&noSnapshot, "no-snapshot", false, "load without the snapshot of the database disk before the load; nothing undoes the import then")
 	load.Flags().BoolVar(&freeze, "freeze", false, "stop the processes and show the maintenance page while the data moves")
 	load.Flags().StringArrayVarP(&variables, "variable", "v", nil, "a value of the imported data as NAME=value, such as APP_KEY")
 	_ = load.MarkFlagRequired("environment")

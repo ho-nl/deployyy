@@ -38,21 +38,29 @@ var (
 )
 
 func filesCommand() *cobra.Command {
-	files := &cobra.Command{Use: "files", Short: "Files of a project"}
+	files := &cobra.Command{
+		Use:   "files",
+		Short: "Files of a project",
+		Long: `Copies files between your computer, a server or an S3 bucket and a location of a project. A location is a file store or a media bucket of the project, such as images or media@main: deployyy files ls --project <team>/<project> lists them.
+
+Each copy is a transfer, a change of the project. The CLI copies with rclone ` + rcloneVersion + `, which it installs in its cache after a check of the SHA-256 of the release. rclone retries a failed file. A second run copies only new and changed files, by size and change time. The CLI ends the transfer after the copy, also after Ctrl-C. The keys of a transfer expire after one day.`,
+	}
 	var folder string
 	var upload transferOptions
 	uploadCommand := &cobra.Command{
 		Use:   "upload <source> [<location>:<path>]",
 		Short: "Copy files to a location of a project, or upload a file to the Files area",
 		Long: `Copies a local file or folder to a location of a project, such as images:storage/app/beeld. A second run copies only new and changed files.
-With --from, the copy runs on a server that you reach over SSH. With --from-s3, Deployyy copies from an S3 bucket next to the location, with the keys in AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, and the CLI prints the progress. Ctrl-C stops the copy.
-With --prepare, the CLI prints the commands for a server without the CLI.
-With one argument and --path, the CLI uploads one file to the Files area in parts and prints the ID of the stored file.`,
+With --from, the copy runs on a server that you reach over your own SSH. The CLI places rclone and the keys of the transfer in a temporary folder on the server, runs the copy there and removes the folder. The server needs no CLI.
+With --from-s3, Deployyy copies from an S3 bucket next to the location, with the keys in AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, and deletes the keys at the end. The S3 store answers on port 443. The CLI prints the progress. Ctrl-C stops the copy.
+With --prepare, the CLI prints the commands for a server that you reach in another way. The first argument is the path on that server.
+With one argument and --path, the CLI uploads one file to the Files area, such as a database file for deployyy database import, and prints the ID of the stored file. The CLI sends 4 parts at a time. The same command after a broken connection sends only the parts that the store does not hold. Without a terminal, the CLI prints one progress line per part.`,
 		Example: `  deployyy files upload ./beeld images:storage/app/beeld --project acme/shop
   deployyy files upload --from deploy@shop.example.com:/var/www/storage/app/beeld images:storage/app/beeld --project acme/shop
   AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=… deployyy files upload --from-s3 shop-media/pub/media media@main:pub/media --s3-endpoint https://s3.gra.io.cloud.ovh.net --s3-region gra --project acme/shop
   deployyy files upload --prepare /var/www/storage/app/beeld images:storage/app/beeld --project acme/shop
-  deployyy files upload backup.sql.gz --project acme/shop --path imports`,
+  deployyy files upload backup.sql.gz --project acme/shop --path imports
+  nohup deployyy files upload backup.sql.gz --project acme/shop --path imports > upload.log 2>&1 &`,
 		Args: cobra.RangeArgs(1, 2),
 		RunE: func(command *cobra.Command, args []string) error {
 			ctx := command.Context()
@@ -153,6 +161,7 @@ With one argument and --path, the CLI uploads one file to the Files area in part
 	lsCommand := &cobra.Command{
 		Use:   "ls [<location>[:<path>]]",
 		Short: "List the locations of a project, or the folders and files of a location",
+		Long:  "Without an argument, lists the locations of the project. With a location, lists the folders and files at its path.",
 		Example: `  deployyy files ls --project acme/shop
   deployyy files ls images:storage/app --project acme/shop`,
 		Args: cobra.MaximumNArgs(1),

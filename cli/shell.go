@@ -50,7 +50,7 @@ func shellCommand() *cobra.Command {
 	command := &cobra.Command{
 		Use:   "shell <team>/<project>/<app>/<branch>",
 		Short: "Open a shell in an environment",
-		Long:  "Opens a shell in a new instance of the environment, with the build, the variables and the shared files of the environment. With commands on standard input, the shell runs the commands, prints their output and exits with the status of the last command. The instance stays for 15 minutes after the terminal or the script disconnects, so the next commands start at once. A shell that does not open within 5 minutes is cancelled.",
+		Long:  "Opens a shell in a new instance of the environment, with the build, the variables and the shared files of the environment. With commands on standard input, the shell runs the commands in the working directory of the app, prints their output and exits with the status of the last command. The instance stays for 15 minutes after the terminal or the script disconnects, so the next commands start at once. A shell that does not open within 5 minutes is cancelled.",
 		Example: `  deployyy shell acme/shop/magento/main
   echo 'bin/magento indexer:status' | deployyy shell acme/shop/magento/main`,
 		Args: cobra.ExactArgs(1),
@@ -271,7 +271,7 @@ func shellCommand() *cobra.Command {
 			}
 
 			if !interactive {
-				// The typed lines turn the echo off and run the script in one eval. The output between the two markers is the output of the script alone.
+				// The typed lines turn the echo off and run the script in one eval in a subshell: a `cd`, a variable or an `exit` of the script ends with the script. The output between the two markers is the output of the script alone.
 				// PAGER=cat: psql, git and systemctl print to the script instead of a pager that waits for a key.
 				marker := "__deployyy_" + rand.Text() + "_"
 				typed := " stty -echo\n export PAGER=cat\n __deployyy=\n"
@@ -281,7 +281,7 @@ func shellCommand() *cobra.Command {
 					encoded = encoded[chunk:]
 				}
 				// Each marker is an operating system command of the terminal, which a screen that shows the shell does not print. The typed text holds the escape as `\033`, so an echo of the line matches no marker.
-				typed += fmt.Sprintf(" printf '\\033]7770;%[1]sstart\\007'; eval \"$(printf %%s \"$__deployyy\" | base64 -d)\"; printf '\\033]7770;%[1]send_%%d\\007' \"$?\"; unset __deployyy; stty echo\n", marker)
+				typed += fmt.Sprintf(" printf '\\033]7770;%[1]sstart\\007'; (eval \"$(printf %%s \"$__deployyy\" | base64 -d)\"); printf '\\033]7770;%[1]send_%%d\\007' \"$?\"; unset __deployyy; stty echo\n", marker)
 				marker = "\x1b]7770;" + marker
 				start, end := []byte(marker+"start\x07"), regexp.MustCompile(regexp.QuoteMeta(marker)+`end_(\d+)\x07`)
 				partial := regexp.MustCompile(`^` + regexp.QuoteMeta(marker) + `end_\d*$`)

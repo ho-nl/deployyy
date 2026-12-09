@@ -195,7 +195,7 @@ func TestShellRunsAScript(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("DEPLOYYY_TOKEN", "token")
 	polls := 0
-	script := "echo catalog_product_price\n" + strings.Repeat("# a long script\n", 100) + "printf Ready; sh -c 'exit 3'"
+	script := "echo catalog_product_price\n" + strings.Repeat("# a long script\n", 100) + "printf Ready; cd /; exit 3"
 	mux := http.NewServeMux()
 	server := httptest.NewServer(mux)
 	defer server.Close()
@@ -241,9 +241,16 @@ func TestShellRunsAScript(t *testing.T) {
 			typed = append(typed, data...)
 		}
 		// A real shell runs the typed lines. The terminal echoes the last line, ends each line with CR LF and sends small frames.
+		// The working directory of the shell after the script is the start of the next script.
+		home, after := t.TempDir(), filepath.Join(t.TempDir(), "pwd")
 		shell := exec.Command("sh")
-		shell.Stdin = bytes.NewReader(typed)
+		shell.Dir = home
+		shell.Stdin = io.MultiReader(bytes.NewReader(typed), strings.NewReader("pwd > "+after+"\n"))
 		printed, _ := shell.Output()
+		resolved, _ := filepath.EvalSymlinks(home)
+		if got, _ := os.ReadFile(after); !slices.Contains([]string{home, resolved}, strings.TrimSpace(string(got))) {
+			t.Errorf("the next script starts in %q", got)
+		}
 		echo := typed[bytes.LastIndex(typed[:len(typed)-1], []byte("\n"))+1:]
 		reply := append(echo, bytes.ReplaceAll(printed, []byte("\n"), []byte("\r\n"))...)
 		for len(reply) > 0 {
@@ -1010,5 +1017,34 @@ func TestDatabaseImportPrintsWhatItWaitsFor(t *testing.T) {
 	}
 	if strings.Count(printed, "Owner approval required") != 1 {
 		t.Errorf("the sentence of a step prints once: %q", printed)
+	}
+}
+
+// The command prints the path of each environment below the scope, and refuses a list that is longer than one page.
+func TestEnvironmentsListsEachPath(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("DEPLOYYY_TOKEN", "token")
+	more := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct{ Variables map[string]any }
+		json.NewDecoder(r.Body).Decode(&request)
+		if got, _ := json.Marshal(request.Variables); string(got) != `{"app":null,"first":500,"project":"shop","team":"acme"}` {
+			t.Errorf("scope: %s", got)
+		}
+		fmt.Fprintf(w, `{"data":{"viewer":{"teams":{"pageInfo":{"hasNextPage":false},"nodes":[{"slug":"acme","projects":{"pageInfo":{"hasNextPage":false},"nodes":[{"slug":"shop","apps":{"pageInfo":{"hasNextPage":%t},"nodes":[{"slug":"magento","environments":{"pageInfo":{"hasNextPage":false},"nodes":[
+			{"branch":"main","level":"PROD","status":{"phase":"READY","url":"https://shop.deployyy.app"}},
+			{"branch":"feature/cart","level":"EPHEMERAL","status":{"phase":"WAITING_FOR_BUILD","url":"https://cart--shop.deployyy.app"}}]}}]}}]}}]}}}}`, more)
+	}))
+	defer server.Close()
+	t.Setenv("DEPLOYYY_API", server.URL)
+	output, err := run(t, "", "environments", "acme/shop")
+	want := "acme/shop/magento/main          production  ready              https://shop.deployyy.app\n" +
+		"acme/shop/magento/feature/cart  preview     waiting for build  https://cart--shop.deployyy.app\n"
+	if err != nil || output != want {
+		t.Errorf("environments: %v\n%s", err, output)
+	}
+	more = true
+	if _, err := run(t, "", "environments", "acme/shop"); err == nil || err.Error() != "acme/shop has more than 500 apps. Name an app" {
+		t.Errorf("a long list: %v", err)
 	}
 }

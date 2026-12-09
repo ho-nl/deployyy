@@ -6,8 +6,9 @@
 //     while the configuration hash of app/etc differs from the database. The
 //     image has the label app.deployyy.config-check=off.
 //   - Each log record of Magento\Framework\Logger\Monolog and of each handler
-//     of type Magento\Framework\Logger\Handler\Base is one JSON line on stderr.
-//     A project with graycore/magento2-stdlogging keeps that module.
+//     of type Magento\Framework\Logger\Handler\Base or a subclass, such as the
+//     log of a payment module, is one JSON line on stderr. A project with
+//     graycore/magento2-stdlogging keeps that module for Monolog.
 //
 //   php platform-module.php install  before setup:di:compile, in the project root
 //   php platform-module.php verify   after it: exits 1 while configHash runs in any area
@@ -58,6 +59,9 @@ function install(): void
                 <type name="Magento\Framework\App\FrontControllerInterface">
                     <plugin name="configHash" disabled="true"/>
                 </type>
+                <type name="Magento\Framework\Logger\Handler\Base">
+                    <plugin name="deployyyStderr" type="Deployyy\Platform\Log\FileToStderr"/>
+                </type>
             %LOG%</config>
 
             XML,
@@ -88,6 +92,42 @@ function install(): void
                     $formatter = new JsonFormatter();
                     $formatter->includeStacktraces(true);
                     $this->setFormatter($formatter);
+                }
+
+                /** Writes a record that another handler took, at the level of that handler. */
+                public function writeRecord($record): void
+                {
+                    $record['formatted'] = $this->getFormatter()->format($record);
+                    $this->write($record);
+                }
+            }
+
+            PHP,
+        // handle(), because write() is protected from Monolog 3 on (Magento 2.4.8).
+        'Log/FileToStderr.php' => <<<'PHP'
+            <?php
+            // Added by the deployyy platform build (.platform/platform-module.php).
+            namespace Deployyy\Platform\Log;
+
+            use Magento\Framework\Logger\Handler\Base;
+
+            /**
+             * Each record of a file handler of type Base or a subclass goes to stderr in
+             * place of its file in var/log.
+             */
+            class FileToStderr
+            {
+                public function __construct(private Stderr $stderr)
+                {
+                }
+
+                public function aroundHandle(Base $subject, callable $proceed, $record): bool
+                {
+                    if (!$subject->isHandling($record)) {
+                        return false;
+                    }
+                    $this->stderr->writeRecord($record);
+                    return $subject->getBubble() === false;
                 }
             }
 

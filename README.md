@@ -226,6 +226,14 @@ The queue and the media bucket are optional. Without `QUEUE_HOST`, Magento
 uses its MySQL queue. Without `MEDIA_BUCKET`, Magento keeps files on local
 storage.
 
+**Tools.** The image holds the `mysql` client and
+[n98-magerun2](https://github.com/netz98/n98-magerun2) 10.2.0. Both reach the
+database of the environment in a shell:
+
+```bash
+echo "n98-magerun2 db:query 'SELECT increment_id, status FROM sales_order ORDER BY entity_id DESC LIMIT 5'" | deployyy shell acme/shop/magento/main
+```
+
 **`env.php` is the platform's.** A repository cannot bring its own. The build
 installs the recipe's `env.php` at `.platform/env.php`, replacing a committed
 one with a warning to delete it. A repository with its own `Dockerfile` must copy
@@ -305,12 +313,13 @@ such as `CRON_*` and `PHP_FPM_PM_*`: see deployyy-operator
 ## Logs
 
 The module `Deployyy_Platform` writes each record of Magento's logger as one
-JSON line to stderr, in place of the files in `var/log`: the Logs page shows
-it. The level is `debug` with `dev/debug/debug_logging`, else `info`. A
-handler of type `Magento\Framework\Logger\Handler\Base`, such as the
-`paypal.log` of a module, writes to stderr too. A handler class of its own,
-such as the cron log of `Magento_Cron`, keeps its file. A project with
-`graycore/magento2-stdlogging` keeps that module.
+JSON line to stderr, in place of the files in `var/log`: the Logs page and
+`deployyy logs` show it. The level is `debug` with `dev/debug/debug_logging`,
+else `info`. A handler of type `Magento\Framework\Logger\Handler\Base` or a
+subclass, such as the cron log of `Magento_Cron` or the logs of
+`adyen/module-payment`, writes to stderr too, at the level of that handler. A
+project with `graycore/magento2-stdlogging` keeps that module for Magento's
+logger.
 
 Laravel writes to stderr with `LOG_CHANNEL=stderr`, a value of the recipe.
 

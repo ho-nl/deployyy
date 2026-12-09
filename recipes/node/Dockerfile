@@ -20,6 +20,8 @@
 ARG NODE_VERSION=22
 
 FROM node:${NODE_VERSION}-bookworm-slim AS builder
+# Node.js tools print colour without a terminal; the build log keeps it.
+ARG FORCE_COLOR=1
 ARG DEPLOYYY_APP_DIR=.
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0 CI=1
 WORKDIR /app

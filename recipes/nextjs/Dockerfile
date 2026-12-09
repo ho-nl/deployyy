@@ -37,6 +37,8 @@ ARG NODE_VERSION=22
 # packages of .platform/otel-package.json, bundled into one file. A fixed Node.js version keeps
 # the cache of this stage independent of the project.
 FROM node:22-bookworm-slim AS otel
+# Node.js tools print colour without a terminal; the build log keeps it.
+ARG FORCE_COLOR=1
 ARG DEPLOYYY_APP_DIR=.
 WORKDIR /otel
 COPY ${DEPLOYYY_APP_DIR}/.platform/otel-package.json package.json
@@ -51,6 +53,8 @@ RUN npm ci --ignore-scripts --no-audit --no-fund \
 FROM scratch AS deployyy-previous-static
 
 FROM node:${NODE_VERSION}-bookworm-slim AS builder
+# Node.js tools print colour without a terminal; the build log keeps it.
+ARG FORCE_COLOR=1
 ARG DEPLOYYY_APP_DIR=.
 ENV NEXT_TELEMETRY_DISABLED=1 COREPACK_ENABLE_DOWNLOAD_PROMPT=0 CI=1
 WORKDIR /app

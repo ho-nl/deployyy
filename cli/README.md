@@ -12,7 +12,20 @@
    deployyy login
    ```
 
-3. Run a query, a mutation or a subscription of the GraphQL API of Deployyy:
+3. List the environments that you can reach, below a team, a project or an app:
+
+   ```bash
+   deployyy environments acme/shop
+   ```
+
+   ```text
+   acme/shop/magento/main          production  ready     https://shop.deployyy.app
+   acme/shop/magento/feature/cart  preview     sleeping  https://cart--shop.deployyy.app
+   ```
+
+   Each line holds the path `<team>/<project>/<app>/<branch>` that `shell`, `logs` and `database import` take, the level, the state and the address. A sleeping preview wakes at the first request. A request without `text/html` in `Accept` waits up to 8 seconds, and then gets a 503 with `Retry-After` until the preview is awake.
+
+4. Run a query, a mutation or a subscription of the GraphQL API of Deployyy:
 
    ```bash
    deployyy graphql '{ viewer { teams { nodes { slug } } } }'
@@ -32,7 +45,7 @@
 
    `-v name=value` sets a variable. A JSON value keeps its type, and each other value is a string. The command prints `data` and `errors` of the response and exits with 1 when the response has errors. A subscription prints each event as one line until the API ends the stream or Ctrl-C.
 
-4. Open a shell in an environment, named as `<team>/<project>/<app>/<branch>`:
+5. Open a shell in an environment, named as `<team>/<project>/<app>/<branch>`:
 
    ```bash
    deployyy shell acme/shop/magento/main
@@ -42,18 +55,18 @@
 
    The CLI prints what the shell waits for, such as a wake or a data move of the environment. A shell that does not open within 5 minutes is cancelled, and the CLI prints the address of the shell in the console.
 
-   `--instance <name>` opens the shell on a running instance. `Environment.instances` of the API lists the names.
+   `--instance <name>` opens the shell on a running instance, such as the instance that wrote a file in `var/log`. `Environment.instances` of the API lists the names. `deployyy logs` prints the log lines of each instance.
 
-5. Run commands from a script or an agent. The CLI prints the output of the commands and exits with the status of the last command:
+6. Run commands from a script or an agent. The CLI prints the output of the commands and exits with the status of the last command:
 
    ```bash
    echo 'bin/magento indexer:status' | deployyy shell acme/shop/magento/main
    ```
 
-   The instance stays for 15 minutes after the script or a terminal disconnects, so the next script starts at once. Each script types in the terminal `script` of the shell: scripts within 5 minutes continue with the same working directory and variables. Ctrl-C stops the running script.
+   Each script starts in the working directory of the app, with the variables of the environment. The instance stays for 15 minutes after the script or a terminal disconnects, so the next script starts at once. Ctrl-C stops the running script.
 
 
-6. Print the log lines of an environment, or of each environment below a team, a project or an app:
+7. Print the log lines of an environment, or of each environment below a team, a project or an app:
 
    ```bash
    deployyy logs acme/shop/magento/main --level error,critical --since 24h
@@ -80,7 +93,7 @@
    | `--since 24h` | The start, as a duration or an RFC 3339 time. Without the option, 30 days ago, or the start of the oldest change of `--change`. |
    | `--json` | Prints each line as one JSON object. |
 
-7. Copy files to a location of a project, named as `<team>/<project>`. A location is a file store or a media bucket, such as `images` or `media@main`:
+8. Copy files to a location of a project, named as `<team>/<project>`. A location is a file store or a media bucket, such as `images` or `media@main`:
 
    ```bash
    deployyy files ls --project acme/shop
@@ -116,7 +129,7 @@
    nohup deployyy files upload backup.sql.gz --project acme/shop --path imports > upload.log 2>&1 &
    ```
 
-8. Import a database file into the running database of an environment:
+9. Import a database file into the running database of an environment:
 
    ```bash
    deployyy database import backup.sql.gz --environment acme/shop/laravel/preview-1 --into-running
@@ -154,6 +167,6 @@ go test ./...
 go run . graphql '{ viewer { preferredLoginName } }'
 ```
 
-[`cli_test.go`](cli_test.go) runs sign-in, `graphql`, `shell`, `logs`, `files upload`, `database import` and `update` against a stub of the console, the sign-in service, the terminal service, the object store, the release server and the rclone downloads.
+[`cli_test.go`](cli_test.go) runs sign-in, `environments`, `graphql`, `shell`, `logs`, `files upload`, `database import` and `update` against a stub of the console, the sign-in service, the terminal service, the object store, the release server and the rclone downloads.
 
 A tag `v<version>` on `main` starts [`cli.yml`](../.github/workflows/cli.yml). The workflow publishes the programs for macOS and Linux with `SHA256SUMS` as a GitHub release. Each GitHub release of this repository is a release of the CLI: [`install.sh`](../install.sh) and `deployyy update` install the newest one.

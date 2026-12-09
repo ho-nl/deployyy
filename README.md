@@ -1,6 +1,6 @@
 # deployyy
 
-Dockerfile recipes for Magento 2, Next.js, GraphCommerce and Laravel projects
+Dockerfile recipes for Magento 2, Next.js, GraphCommerce, Laravel and Node.js projects
 on [Deployyy](https://deployyy.com). The hosted build of Deployyy
 (deployyy-operator [`internal/build`](https://github.com/ho-nl/deployyy-operator/tree/main/internal/build))
 builds each project with the recipe of its release line. A team that builds
@@ -161,6 +161,7 @@ build inputs.
 |---|---|---|
 | `magento`, `laravel` | target `php-fpm`, label `app.deployyy.php` | `nginx`: target `nginx` |
 | `nextjs` | target `runtime` | `cache-seed`: target `cache-seed`, optional |
+| `node` | target `runtime` | none |
 
 ### FastBoot (Magento)
 
@@ -190,6 +191,7 @@ container after it has served real traffic, and commit it as
 | `magento-2.4.6` | [`recipes/magento/`](recipes/magento/) | 8.2 | Image builds and starts. Not validated live. |
 | Next.js, GraphCommerce | [`recipes/nextjs/`](recipes/nextjs/) | Node 20, 22, 24 | Validated locally on Next 14, 15 and 16. Not validated live. |
 | Laravel | [`recipes/laravel/`](recipes/laravel/) | 8.2 to 8.4 | See [Laravel](#laravel). |
+| Node.js | [`recipes/node/`](recipes/node/) | Node 22, 24 | Validated locally on a pnpm workspace package with Node 24. Not validated live. |
 
 The Magento Open Source and Mage-OS lines share one recipe. The recipe handles these known
 problems:
@@ -395,7 +397,7 @@ these frames.
 
 ## Unprivileged images
 
-Images from `recipes/magento` and `recipes/nextjs` run as a non-root user,
+Images from `recipes/magento`, `recipes/nextjs` and `recipes/node` run as a non-root user,
 without `sudo` and without extra Linux capabilities. Details:
 [`docs/PSS-RESTRICTED.md`](docs/PSS-RESTRICTED.md).
 
@@ -518,6 +520,50 @@ cache stores nothing until the build carries a handler. Add once, then build:
 
 A `Dockerfile` in your repository replaces the recipe. A file in `.platform/`
 replaces the recipe file with the same name.
+
+## Node.js
+
+The recipe `node` builds each app with a `package.json` that no other recipe
+builds, such as an HTTP server or an API. A `package.json` with `next` or a
+`@graphcommerce/` package builds with the recipe `nextjs`.
+
+1. Set the command that starts the server in `package.json`:
+
+   ```json
+   {
+     "scripts": {
+       "build": "tsc",
+       "start": "node dist/main.js"
+     }
+   }
+   ```
+
+2. Listen on `PORT` (3000) of `HOSTNAME` (0.0.0.0):
+
+   ```js
+   server.listen(Number(process.env.PORT ?? 3000), "0.0.0.0")
+   ```
+
+3. Push.
+
+The build installs the packages with the package manager of your lockfile:
+npm, Yarn or pnpm. It runs the `build` script when `package.json` has one. A
+`package.json` without a `start` script fails the build.
+
+The image runs the `start` script with `exec` and the binaries of
+`node_modules/.bin` on `PATH`, without a package manager in front, so the
+server gets `SIGTERM`. Of a `start` script of several commands, such as
+`a && b`, only the first runs. The image holds the `devDependencies` too.
+
+A release serves traffic after the open port of the process answers. Set a
+health path in the app settings, such as `/healthz`, to check a path that
+answers HTTP 200.
+
+An app in a folder of a pnpm, Yarn or npm workspace, such as `apps/api`, sets
+that folder as its root directory. The build installs at the root of the
+workspace, and runs the `build` and the `start` script in `apps/api`. Node
+follows `.nvmrc` or `engines.node` of `apps/api`, else of the root of the
+workspace: 22 or 24. Default: 22.
 
 ## Laravel
 

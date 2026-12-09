@@ -25,6 +25,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
 // Runs the CLI with input as standard input and returns its standard output.
@@ -1047,4 +1049,29 @@ func TestEnvironmentsListsEachPath(t *testing.T) {
 	if _, err := run(t, "", "environments", "acme/shop"); err == nil || err.Error() != "acme/shop has more than 500 apps. Name an app" {
 		t.Errorf("a long list: %v", err)
 	}
+}
+
+// The help of the CLI is its documentation: each command explains itself, and each command that runs shows an example.
+func TestEachCommandDocumentsItself(t *testing.T) {
+	var check func(command *cobra.Command)
+	check = func(command *cobra.Command) {
+		if command.Hidden || command.Name() == "help" || command.Name() == "completion" {
+			return
+		}
+		if command.Long == "" {
+			t.Errorf("%q has no Long", command.CommandPath())
+		}
+		if command.Runnable() && strings.ContainsAny(command.Use, "<[") && command.Example == "" {
+			t.Errorf("%q has no Example", command.CommandPath())
+		}
+		command.LocalFlags().VisitAll(func(flag *pflag.Flag) {
+			if flag.Usage == "" {
+				t.Errorf("%q has flag --%s without a description", command.CommandPath(), flag.Name)
+			}
+		})
+		for _, child := range command.Commands() {
+			check(child)
+		}
+	}
+	check(rootCommand())
 }

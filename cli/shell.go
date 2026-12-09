@@ -50,9 +50,17 @@ func shellCommand() *cobra.Command {
 	command := &cobra.Command{
 		Use:   "shell <team>/<project>/<app>/<branch>",
 		Short: "Open a shell in an environment",
-		Long:  "Opens a shell in a new instance of the environment, with the build, the variables and the shared files of the environment. With commands on standard input, the shell runs the commands in the working directory of the app, prints their output and exits with the status of the last command. The instance stays for 15 minutes after the terminal or the script disconnects, so the next commands start at once. A shell that does not open within 5 minutes is cancelled.",
+		Long: `Opens a shell in a new instance of the environment, with the build, the variables and the shared files of the environment. The CLI names a production environment before the shell starts, and prints what the shell waits for, such as a wake or a data move. A shell that does not open within 5 minutes is cancelled, and the CLI prints the address of the shell in the console.
+
+With commands on standard input, the shell runs the commands, prints their output and exits with the status of the last command. Each script starts in the working directory of the app, with the variables of the environment. Ctrl-C stops the running script.
+
+The instance stays for 15 minutes after the terminal or the script disconnects, so the next commands start at once. Each terminal window has its own terminal in the shell. exit in the last terminal ends the instance.
+
+A file that a process writes, such as a file in var/log, is in the instance of that process: --instance opens the shell there. deployyy logs prints the log lines of each instance.`,
 		Example: `  deployyy shell acme/shop/magento/main
-  echo 'bin/magento indexer:status' | deployyy shell acme/shop/magento/main`,
+  echo 'bin/magento indexer:status' | deployyy shell acme/shop/magento/main
+  deployyy graphql '{ environment(team: "acme", project: "shop", app: "magento", branch: "main") { instances { name process ready } } }'
+  deployyy shell acme/shop/magento/main --instance magento-web-6d8bdd49d6-fx2qm`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
 			ctx := command.Context()

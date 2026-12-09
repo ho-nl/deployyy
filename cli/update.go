@@ -69,7 +69,7 @@ func updateCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "update",
 		Short: "Install the newest release",
-		Long:  "Replaces the deployyy program with the newest release. Each other command starts this update in the background, at most one time each day.",
+		Long:  "Replaces the deployyy program with the newest release of github.com/ho-nl/deployyy, and refuses a download with a wrong SHA-256 checksum. Each other command starts this update in the background, at most one time each day.",
 		Args:  cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
 			ctx := command.Context()

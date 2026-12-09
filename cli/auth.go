@@ -128,6 +128,7 @@ func loginCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "login",
 		Short: "Sign in through the browser",
+		Long:  "Opens the sign-in page of Deployyy in the browser, registers the CLI as a client of the sign-in service and saves a refresh token in ~/.config/deployyy/accounts.json. DEPLOYYY_API signs in at another console.",
 		Args:  cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
 			ctx := command.Context()
@@ -255,6 +256,7 @@ func logoutCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "logout",
 		Short: "Sign out and delete the saved sign-in",
+		Long:  "Revokes the saved refresh token and deletes the client of the CLI at the sign-in service.",
 		Args:  cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
 			origin := apiOrigin()

@@ -24,7 +24,7 @@ func environmentsCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "environments [<team>[/<project>[/<app>]]]",
 		Short: "List the environments, with the path that shell, logs and database import take",
-		Long:  "Prints one line per environment that you can reach, below the team, the project or the app of the argument: the path <team>/<project>/<app>/<branch>, the level, the state and the address.",
+		Long:  "Prints one line per environment that you can reach, below the team, the project or the app of the argument: the path <team>/<project>/<app>/<branch>, the level, the state and the address.\n\nA sleeping preview wakes at the first request to its address. A request without text/html in Accept waits up to 8 seconds, and then gets a 503 with Retry-After until the preview is awake.",
 		Example: `  deployyy environments
   deployyy environments acme/shop`,
 		Args: cobra.MaximumNArgs(1),

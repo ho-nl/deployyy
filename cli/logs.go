@@ -55,7 +55,7 @@ func logsCommand() *cobra.Command {
 	command := &cobra.Command{
 		Use:   "logs <team>[/<project>[/<app>[/<branch>]]]",
 		Short: "Print the log lines of an environment, or of each environment below a team, a project or an app",
-		Long:  "Prints the log lines, oldest first: the time, the level, the environment below the scope, the source, the text and the fields of a JSON line as name=value. The lines of a scope hold the output of the steps of its changes, such as a build. Without --since, the lines of the last 30 days, or of the changes of --change from the start of the oldest change. With --follow, the command prints each new line until Ctrl-C.",
+		Long:  "Prints the log lines, oldest first: the time, the level, the environment below the scope, the source, the text and the fields of a JSON line as name=value. The lines of a scope hold the output of the steps of its changes, such as a build. Without --since, the lines of the last 30 days, or of the changes of --change from the start of the oldest change. With --follow, the command prints each new line until Ctrl-C.\n\nA JSON line prints its message as the text, and its other keys as name=value. The CLI prints each page of 1,000 lines when the page arrives. --json prints each line as one JSON object, with the ID of the change that wrote the line.",
 		Example: `  deployyy logs acme/shop/magento/main --level error,critical
   deployyy logs acme/shop --since 24h --search "SQLSTATE" --source magento-web
   deployyy logs acme/shop --grep 'SQLSTATE\[(23000|40001)\]' --grep 'Deadlock' -i
@@ -131,7 +131,7 @@ func logsCommand() *cobra.Command {
 		},
 	}
 	command.Flags().BoolVarP(&follow, "follow", "f", false, "print each new line until Ctrl-C")
-	command.Flags().StringSliceVar(&levels, "level", nil, "the levels to print, such as error,warning; without the option, each level")
+	command.Flags().StringSliceVar(&levels, "level", nil, "the levels to print: debug, info, warning, error, critical and unknown, such as error,warning; without the option, each level")
 	command.Flags().StringArrayVar(&sources, "source", nil, "a source to print, such as magento-web or database; repeat the option for more sources")
 	command.Flags().StringSliceVar(&exceptLevels, "except-level", nil, "the levels to leave out, such as debug,info")
 	command.Flags().StringArrayVar(&exceptSources, "except-source", nil, "a source to leave out, such as database; repeat the option for more sources")
@@ -140,8 +140,8 @@ func logsCommand() *cobra.Command {
 	command.Flags().StringVar(&search, "search", "", "the text that each line holds")
 	command.Flags().StringArrayVar(&patterns, "grep", nil, "an RE2 regular expression of the lines to print; repeat the option for more expressions, and a line matches one of them")
 	command.Flags().StringArrayVar(&exceptPatterns, "grep-v", nil, "an RE2 regular expression of the lines to leave out; repeat the option for more expressions")
-	command.Flags().BoolVarP(&ignoreCase, "ignore-case", "i", false, "ignore case in --grep and --grep-v")
-	command.Flags().StringVar(&since, "since", "", "the start of the lines, as a duration such as 24h or an RFC 3339 time; without the option, one hour ago")
+	command.Flags().BoolVarP(&ignoreCase, "ignore-case", "i", false, "ignore case in --grep and --grep-v; (?i) at the start of one expression ignores case in that expression only")
+	command.Flags().StringVar(&since, "since", "", "the start of the lines, as a duration such as 24h or an RFC 3339 time; without the option, 30 days ago")
 	command.Flags().BoolVar(&asJSON, "json", false, "print each line as one JSON object")
 	return command
 }

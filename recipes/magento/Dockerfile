@@ -37,6 +37,8 @@ RUN php /tmp/src/.platform/path-repositories.php /tmp/src /tmp/dependency-source
     && cd /tmp/src && php .platform/check-patches.php copy /tmp/dependency-sources
 
 FROM thecodingmachine/php:${PHP_VERSION}-v5-fpm-node22 AS builder
+# Node.js tools print colour without a terminal; the build log keeps it.
+ARG FORCE_COLOR=1
 
 ENV PHP_EXTENSION_GD=1 PHP_EXTENSION_INTL=1 PHP_EXTENSION_OPCACHE=1 \
     PHP_EXTENSION_PDO_MYSQL=1 PHP_EXTENSION_BCMATH=1 PHP_EXTENSION_SOAP=1 \

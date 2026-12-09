@@ -23,6 +23,8 @@ COPY . /tmp/src/
 RUN php /tmp/src/.platform/path-repositories.php /tmp/src /tmp/path-repositories
 
 FROM thecodingmachine/php:${PHP_VERSION}-v5-fpm-node22 AS builder
+# Node.js tools print colour without a terminal; the build log keeps it.
+ARG FORCE_COLOR=1
 ENV PHP_EXTENSION_GD=1 PHP_EXTENSION_INTL=1 PHP_EXTENSION_BCMATH=1 \
     PHP_EXTENSION_PDO_MYSQL=1 PHP_EXTENSION_PDO_PGSQL=1 PHP_EXTENSION_REDIS=1 \
     PHP_EXTENSION_ZIP=1 PHP_EXTENSION_PCNTL=1 PHP_EXTENSION_EXIF=1 \

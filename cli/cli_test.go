@@ -434,14 +434,14 @@ func TestFilesUploadResumes(t *testing.T) {
 	}
 }
 
-// An import into the running database uploads a local file, names the choice, answers the INPUT step with the -v values, and follows the change until it ends.
+// An import into the running database uploads a local file, names the choice, sends the -v values with the request, and follows the change until it ends.
 func TestDatabaseImportIntoTheRunningDatabase(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("DEPLOYYY_TOKEN", "token")
 	pollEvery = time.Millisecond
 	local := filepath.Join(t.TempDir(), "shop_9999.sql.gz")
 	os.WriteFile(local, []byte("dump"), 0o600)
-	var created, answered map[string]any
+	var created map[string]any
 	polls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
@@ -459,20 +459,15 @@ func TestDatabaseImportIntoTheRunningDatabase(t *testing.T) {
 			io.WriteString(w, `{"data":{"projectFileUploadStart":{"file":{"id":"file-1","status":{"phase":"Ready"}}}}}`)
 		case strings.Contains(request.Query, "databaseImport(input"):
 			created = request.Variables["input"].(map[string]any)
-			io.WriteString(w, `{"data":{"databaseImport":{"change":{"id":"gid://deployyy/DatabaseImport/shop-preview-1/database-import-1"}}}}`)
-		case strings.Contains(request.Query, "changeAnswer"):
-			answered = request.Variables["input"].(map[string]any)
-			io.WriteString(w, `{"data":{"changeAnswer":{"clientMutationId":null}}}`)
-		case strings.Contains(request.Query, "on DatabaseImport"):
+			polls = 0
+			io.WriteString(w, `{"data":{"databaseImport":{"change":{"id":"gid://deployyy/DatabaseImportChange/shop-preview-1/database-import-1"}}}}`)
+		case strings.Contains(request.Query, "on DatabaseImportChange"):
 			polls++
-			phase, message, input := "RUNNING", "Values of the imported data required", `{"kind":"INPUT","startedAt":"2026-12-01T10:00:00Z","finishedAt":null,"activity":null,"input":{"fields":[],"variables":[{"name":"APP_KEY","label":"App key","saved":null}]}}`
-			if answered != nil {
-				message, input = "Loading 2 databases", `{"kind":"INPUT","startedAt":"2026-12-01T10:00:00Z","finishedAt":"2026-12-01T10:01:00Z","activity":null,"input":null}`
-			}
+			state, message := "RUNNING", "Loading 2 databases"
 			if polls > 3 {
-				phase, message = "SUCCEEDED", "The file is loaded into the running database of preview-1."
+				state, message = "SUCCEEDED", "The file is loaded into the running database of preview-1."
 			}
-			fmt.Fprintf(w, `{"data":{"node":{"status":{"phase":%q,"message":%q,"steps":[%s,{"kind":"MYSQL_MARIADB_MIGRATION","startedAt":null,"finishedAt":null,"activity":{"done":50,"of":100,"unit":"rows"},"input":null}]},"actions":{"command":{"allowed":false},"answer":{"allowed":%t}}}}}`, phase, message, input, answered == nil)
+			fmt.Fprintf(w, `{"data":{"node":{"state":%q,"message":%q,"steps":[{"name":"check","state":"SUCCEEDED","detail":null},{"name":"db","state":"RUNNING","detail":null,"activity":{"done":50,"of":100,"unit":"rows"}}],"actions":{"approve":{"allowed":false}}}}}`, state, message)
 		default:
 			t.Errorf("unexpected query %s", request.Query)
 		}
@@ -487,17 +482,18 @@ func TestDatabaseImportIntoTheRunningDatabase(t *testing.T) {
 	if created["environmentId"] != "environment-1" || created["service"] != "db" || created["file"] != "file-1" || created["into"] != "RUNNING" || created["database"] != "shop_9999" || created["snapshot"] != false {
 		t.Errorf("import: %v", created)
 	}
-	if got, _ := json.Marshal(answered); string(got) != `{"id":"gid://deployyy/DatabaseImport/shop-preview-1/database-import-1","input":{"variables":[{"name":"APP_KEY","value":"base64:key"}]}}` {
-		t.Errorf("answer: %s", got)
+	if got, _ := json.Marshal(created["variables"]); string(got) != `[{"key":"APP_KEY","value":"base64:key"}]` {
+		t.Errorf("variables: %s", got)
 	}
 
-	// Without the value and without a terminal, the command names the option.
-	answered, polls = nil, 0
-	if _, err := run(t, "", "database", "import", local, "--environment", "acme/shop/laravel/preview-1"); err == nil || !strings.Contains(err.Error(), "-v APP_KEY=value") {
-		t.Errorf("a missing value: %v", err)
+	if _, err := run(t, "", "database", "import", local, "--environment", "acme/shop/laravel/preview-1"); err != nil {
+		t.Errorf("an import into a new database: %v", err)
 	}
 	if created["into"] != nil || created["snapshot"] != nil {
 		t.Errorf("an import into a new database: %v", created)
+	}
+	if _, err := run(t, "", "database", "import", local, "--environment", "acme/shop/laravel/preview-1", "-v", "APP_KEY"); err == nil || !strings.Contains(err.Error(), "NAME=value") {
+		t.Errorf("a variable without a value: %v", err)
 	}
 
 	if _, err := run(t, "", "database", "import", local, "--environment", "acme/shop/laravel/preview-1", "--database", "shop_9999"); err == nil || !strings.Contains(err.Error(), "--into-running") {
@@ -988,14 +984,14 @@ func TestDatabaseImportPrintsWhatItWaitsFor(t *testing.T) {
 		case strings.Contains(request.Query, "files(folder"):
 			io.WriteString(w, `{"data":{"node":{"files":{"nodes":[{"id":"file-1","fileName":"imports/prod.sql.gz","status":{"phase":"Ready"}}]}}}}`)
 		case strings.Contains(request.Query, "databaseImport(input"):
-			io.WriteString(w, `{"data":{"databaseImport":{"change":{"id":"gid://deployyy/DatabaseImport/shop-main/import-1"}}}}`)
-		case strings.Contains(request.Query, "on DatabaseImport"):
+			io.WriteString(w, `{"data":{"databaseImport":{"change":{"id":"gid://deployyy/DatabaseImportChange/shop-main/import-1"}}}}`)
+		case strings.Contains(request.Query, "on DatabaseImportChange"):
 			polls++
-			phase, ask := "RUNNING", `{"kind":"APPROVAL","name":"cutover","sentence":"**Owner approval** required","startedAt":"2026-12-08T10:00:00Z","finishedAt":null}`
+			state, ask := "WAITING", `{"name":"cutover","state":"WAITING","detail":"Auto-approve at 10-12-2026 05:00"}`
 			if polls > 2 {
-				phase = "SUCCEEDED"
+				state = "SUCCEEDED"
 			}
-			fmt.Fprintf(w, `{"data":{"node":{"status":{"phase":%q,"message":"The database import into main needs an approval to load the file into the running database.","steps":[%s]},"actions":{"command":{"allowed":false},"answer":{"allowed":false}}}}}`, phase, ask)
+			fmt.Fprintf(w, `{"data":{"node":{"state":%q,"message":"The database import into main needs an approval to load the file into the running database.","steps":[%s],"actions":{"approve":{"allowed":false}}}}}`, state, ask)
 		default:
 			t.Errorf("unexpected query %s", request.Query)
 		}
@@ -1007,15 +1003,15 @@ func TestDatabaseImportPrintsWhatItWaitsFor(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"Import: " + server.URL + "/acme/shop/magento/main/~/changes?change=gid%3A%2F%2Fdeployyy%2FDatabaseImport%2Fshop-main%2Fimport-1\n",
+		"Import: " + server.URL + "/acme/shop/magento/main/~/changes?change=gid%3A%2F%2Fdeployyy%2FDatabaseImportChange%2Fshop-main%2Fimport-1\n",
 		" The database import into main needs an approval to load the file into the running database.\n",
-		" Owner approval required\n",
+		" Auto-approve at 10-12-2026 05:00\n",
 	} {
 		if !strings.Contains(printed, want) {
 			t.Errorf("standard error lacks %q: %q", want, printed)
 		}
 	}
-	if strings.Count(printed, "Owner approval required") != 1 {
+	if strings.Count(printed, "Auto-approve at 10-12-2026 05:00") != 1 {
 		t.Errorf("the sentence of a step prints once: %q", printed)
 	}
 }

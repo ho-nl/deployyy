@@ -1,0 +1,163 @@
+#!/bin/sh
+# shellcheck disable=SC2016 # the PHP code in single quotes reads its own variables
+# Installs Magento on the empty database of a new environment: the setup step
+# of the first release of a fresh birth. bin/magento waits for the database
+# and the search engine, then starts this program. The values of the inputs of
+# the template are compact JSON in $DEPLOYYY_INPUTS (deployyy-operator
+# docs/TEMPLATES-AND-MIGRATION-PLANS.md §1.6).
+set -e
+cd /var/www/html
+
+php -r '
+$raw = getenv("DEPLOYYY_INPUTS");
+$in = ($raw === false || $raw === "") ? [] : json_decode($raw, true);
+if (!is_array($in)) {
+    echo "The setup values of this project could not be read. Create the project again.\n";
+    exit(1);
+}
+$email = $in["admin"]["email"] ?? "";
+if ($email === "") {
+    echo "The template input admin.email has no value. Create the project again with an admin email.\n";
+    exit(1);
+}
+if ((strlen($email) > 128 || strpbrk($email, "\x27\"`$\\ <>,;") !== false
+    || filter_var($email, FILTER_VALIDATE_EMAIL) === false || !str_contains(strrchr($email, "@"), "."))) {
+    echo "The admin email \"$email\" is invalid. Use one plain email address.\n";
+    exit(1);
+}
+$locale = $in["locale"] ?? "";
+if ($locale !== "" && !preg_match("/^[a-z]{2}_[A-Z]{2}$/", $locale)) {
+    echo "The locale \"$locale\" is invalid. Use a locale like nl_NL.\n";
+    exit(1);
+}
+$currency = $in["currency"] ?? "";
+if ($currency !== "" && !preg_match("/^[A-Z]{3}$/", $currency)) {
+    echo "The currency \"$currency\" is invalid. Use a currency code like EUR.\n";
+    exit(1);
+}
+$zone = $in["timezone"] ?? "";
+if ($zone !== "" && !in_array($zone, DateTimeZone::listIdentifiers(DateTimeZone::ALL_WITH_BC), true)) {
+    echo "The time zone \"$zone\" is invalid. Use a time zone like Europe/Amsterdam.\n";
+    exit(1);
+}
+'
+
+# input prints the value of one input by its path, such as admin.email.
+input() {
+  php -r '
+  $v = json_decode(getenv("DEPLOYYY_INPUTS") ?: "{}", true);
+  foreach (explode(".", $argv[1]) as $key) {
+      $v = is_array($v) ? ($v[$key] ?? null) : null;
+  }
+  echo is_string($v) ? $v : "";
+  ' "$1"
+}
+
+for name in DEPLOYYY_URL MAGENTO_CRYPT_KEY MAGENTO_ADMIN_PATH MAGENTO_ADMIN_PASSWORD; do
+  eval "value=\${$name:-}"
+  if [ -z "$value" ]; then
+    echo "Variable $name has no value. Set a value, then retry the deployment."
+    exit 1
+  fi
+done
+
+DB="${DB_NAME:-app}"
+db() { mysql -h "${DB_HOST:-db}" -P "${DB_PORT:-3306}" -u"${DB_USER:-app}" -p"$DB_PASSWORD" -N "$@"; }
+num() { case "${1:-}" in '' | *[!0-9]*) return 1 ;; esac; }
+
+# A retry of the deployment runs this program again. setup:install fails on a
+# schema that holds tables, so the program asks the database whether an install
+# completed. setup:install writes admin_user near its end, and a complete store
+# holds hundreds of rows in core_config_data. Only answers of queries that
+# succeeded count: a failed query leaves its value empty, and the schema stays.
+TABLES='' HAS_ADMIN='' HAS_CFG='' ADMINS='' CFGROWS=''
+if SCHEMA=$(db -e "SELECT COUNT(*), COALESCE(SUM(table_name='admin_user'),0), COALESCE(SUM(table_name='core_config_data'),0) FROM information_schema.tables WHERE table_schema='$DB'"); then
+  read -r TABLES HAS_ADMIN HAS_CFG <<EOF
+$SCHEMA
+EOF
+fi
+if [ "${HAS_ADMIN:-0}" = 1 ]; then
+  ADMINS=$(db "$DB" -e 'SELECT COUNT(*) FROM admin_user') || ADMINS=
+fi
+if [ "${HAS_CFG:-0}" = 1 ]; then
+  CFGROWS=$(db "$DB" -e 'SELECT COUNT(*) FROM core_config_data') || CFGROWS=
+fi
+
+if num "$ADMINS" && [ "$ADMINS" -gt 0 ]; then
+  echo "The database holds a complete install with $ADMINS admin users. setup:install is skipped."
+else
+  if num "$TABLES" && [ "$TABLES" -gt 0 ] &&
+    { [ "$HAS_ADMIN" = 0 ] || { num "$ADMINS" && [ "$ADMINS" -eq 0 ]; }; } &&
+    { [ "$HAS_CFG" = 0 ] || { num "$CFGROWS" && [ "$CFGROWS" -eq 0 ]; }; }; then
+    echo "The database holds $TABLES tables of an install that stopped. The tables are removed, and setup:install runs again."
+    db -e "DROP DATABASE \`$DB\`; CREATE DATABASE \`$DB\` CHARACTER SET utf8mb4;"
+    # Magento caches which tables exist. A cache with the removed schema makes
+    # setup:install skip the mview changelog tables and then fail on them.
+    # The program clears the cache through a socket, because bin/magento
+    # cannot start on the empty database.
+    php -r '
+    $h = getenv("CACHE_HOST");
+    if (!$h) { exit(0); }
+    $p = getenv("CACHE_PORT") ?: "6379";
+    $s = @fsockopen($h, (int)$p, $e, $es, 5);
+    if (!$s) { echo "Cache $h:$p did not answer. setup:install runs with the cache as it is.\n"; exit(0); }
+    fwrite($s, "*2\r\n\$6\r\nSELECT\r\n\$1\r\n0\r\n*1\r\n\$7\r\nFLUSHDB\r\n");
+    fgets($s);
+    fgets($s);
+    fclose($s);
+    echo "Cache $h:$p cleared.\n";'
+  elif num "$TABLES" && [ "$TABLES" -gt 0 ]; then
+    echo "The database holds $TABLES tables, and no query showed an install that stopped. The tables stay."
+  fi
+  # setup:install refuses to run while env.php has an install date. env.php
+  # of the image has one, because bin/magento lists no module commands without
+  # it. The env.php of this instance is a copy in the image layer.
+  php -r '$f="app/etc/env.php"; $c=include $f; unset($c["install"]); file_put_contents($f,"<?php\nreturn ".var_export($c,true).";\n");'
+  # The sample data attaches an image only when the media storage holds the
+  # image. The bucket is empty until remote-storage:sync below, so the install
+  # runs on the local pub/media, and remote storage goes back on before the
+  # sync.
+  php -r '$f="app/etc/env.php"; $c=include $f; file_put_contents("/tmp/remote-storage.json", json_encode($c["remote_storage"] ?? null)); unset($c["remote_storage"]); file_put_contents($f,"<?php\nreturn ".var_export($c,true).";\n");'
+
+  ADMIN_EMAIL=$(input admin.email)
+  ADMIN_FIRSTNAME=$(input admin.firstName)
+  ADMIN_LASTNAME=$(input admin.lastName)
+  LANGUAGE=$(input locale)
+  CURRENCY=$(input currency)
+  TIMEZONE=$(input timezone)
+  set -- \
+    --db-host="${DB_HOST:-db}${DB_PORT:+:$DB_PORT}" --db-name="$DB" --db-user="${DB_USER:-app}" --db-password="$DB_PASSWORD" \
+    --base-url="https://$DEPLOYYY_URL/" --base-url-secure="https://$DEPLOYYY_URL/" \
+    --admin-user=admin --admin-password="$MAGENTO_ADMIN_PASSWORD" --backend-frontname="$MAGENTO_ADMIN_PATH" \
+    --admin-email="$ADMIN_EMAIL" --admin-firstname="${ADMIN_FIRSTNAME:-Admin}" --admin-lastname="${ADMIN_LASTNAME:-User}" \
+    --search-engine=opensearch --opensearch-host="${SEARCH_HOST:-opensearch}" --opensearch-port="${SEARCH_PORT:-9200}" \
+    --session-save=redis --session-save-redis-host="${SESSION_HOST:-redis-session}" --session-save-redis-port="${SESSION_PORT:-6379}" \
+    --cache-backend=redis --cache-backend-redis-server="${CACHE_HOST:-redis-cache}" --cache-backend-redis-port="${CACHE_PORT:-6379}" \
+    --page-cache=redis --page-cache-redis-server="${CACHE_HOST:-redis-cache}" --page-cache-redis-port="${CACHE_PORT:-6379}" \
+    --key="$MAGENTO_CRYPT_KEY" --use-rewrites=1
+  if [ -n "${QUEUE_HOST:-}" ]; then
+    set -- "$@" --amqp-host="$QUEUE_HOST" --amqp-port="${QUEUE_PORT:-5672}" --amqp-user="$QUEUE_USER" --amqp-password="$QUEUE_PASSWORD"
+  fi
+  [ -z "$LANGUAGE" ] || set -- "$@" --language="$LANGUAGE"
+  [ -z "$CURRENCY" ] || set -- "$@" --currency="$CURRENCY"
+  [ -z "$TIMEZONE" ] || set -- "$@" --timezone="$TIMEZONE"
+  php bin/magento setup:install "$@" --no-interaction
+fi
+# The scopes and values of config.php, such as the store name of the template.
+php bin/magento app:config:import --no-interaction
+# The same end state as each later release: the patches, the recurring steps
+# and the queue topology of env.php. A retry after a skipped install also
+# reaches the complete store here.
+php bin/magento setup:upgrade --keep-generated --no-interaction
+if [ -f /tmp/remote-storage.json ]; then
+  php -r '$f="app/etc/env.php"; $c=include $f; $rs=json_decode(@file_get_contents("/tmp/remote-storage.json"),true); if($rs){$c["remote_storage"]=$rs;} file_put_contents($f,"<?php\nreturn ".var_export($c,true).";\n");'
+fi
+# The media of the image, such as the sample data, goes to the bucket. With
+# MEDIA_BUCKET Magento reads media from the bucket only.
+if [ -n "${MEDIA_BUCKET:-}" ] && php bin/magento help remote-storage:sync >/dev/null 2>&1; then
+  echo "Copying the media of the image to the bucket."
+  php bin/magento remote-storage:sync
+fi
+# Last: a page that a request rendered before the sync can hold image
+# placeholders, and the page cache keeps that page.
+php bin/magento cache:flush

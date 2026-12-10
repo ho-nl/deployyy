@@ -51,9 +51,10 @@ function md5(str) {
   return createHash('md5').update(str).digest('hex')
 }
 
-function replacer(_key, value) {
-  if (Buffer.isBuffer(value)) return { __b: value.toString('base64') }
-  if (value instanceof Uint8Array) return { __b: Buffer.from(value).toString('base64') }
+// JSON.stringify calls Buffer#toJSON before the replacer: `this[key]` holds the Buffer itself.
+function replacer(key, value) {
+  const raw = this[key]
+  if (raw instanceof Uint8Array) return { __b: Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength).toString('base64') }
   if (value instanceof Map) return { __m: Array.from(value.entries()) }
   return value
 }

@@ -60,7 +60,7 @@ func logsCommand() *cobra.Command {
   deployyy logs acme/shop --since 24h --search "SQLSTATE" --source magento-web
   deployyy logs acme/shop --grep 'SQLSTATE\[(23000|40001)\]' --grep 'Deadlock' -i
   deployyy logs acme/shop --except-level debug,info --except-source database --grep-v 'GET /health'
-  deployyy logs acme/shop/magento --change gid://deployyy/DeployyyBuild/shop-magento-1a2b3c4d5e6f-0a1b2c3d --level error
+  deployyy logs acme/shop/magento --change gid://deployyy/BuildChange/shop-magento-1a2b3c4d5e6f-0a1b2c3d --level error
   deployyy logs acme/shop/magento/main -f --json`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {

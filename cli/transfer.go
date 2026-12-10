@@ -350,7 +350,7 @@ func runSourceCopy(ctx context.Context, project, location string, source map[str
 			}
 		}](ctx, `query ($id: ID!) {
   node(id: $id) {
-    ... on FileTransfer {
+    ... on FileTransferChange {
       status {
         phase
         message

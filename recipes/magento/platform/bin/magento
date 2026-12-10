@@ -1,9 +1,10 @@
 #!/bin/sh
 # shellcheck disable=SC2016 # the PHP code in single quotes reads its own variables
-# Runs one bin/magento command of a release step against the environment's
-# database: setup:db:status, app:config:status, setup:upgrade,
-# app:config:import, cache:flush. The exit code is Magento's, so a status
-# command exits 2 when a change is due.
+# Runs one bin/magento command of a setup or release step against the
+# environment's database: setup:install, setup:db:status, app:config:status,
+# setup:upgrade, app:config:import, cache:flush. The exit code is Magento's, so
+# a status command exits 2 when a change is due. setup:install runs the program
+# install with the values of the environment.
 set -e
 cd /var/www/html
 i=0
@@ -15,8 +16,8 @@ done
 # var/ is an empty volume over the directories of the image.
 mkdir -p var/log var/cache var/page_cache var/session var/tmp var/report
 case "$1" in
-setup:upgrade)
-  # setup:upgrade checks the connection to the search engine.
+setup:install | setup:upgrade)
+  # setup:install and setup:upgrade check the connection to the search engine.
   i=0
   until php -r '$r=@file_get_contents("http://".(getenv("SEARCH_HOST") ?: "opensearch").":".(getenv("SEARCH_PORT") ?: "9200")."/_cluster/health"); exit($r && preg_match("/\"status\":\"(yellow|green)\"/",$r) ? 0 : 1);'; do
     i=$((i + 1))
@@ -25,4 +26,7 @@ setup:upgrade)
   done
   ;;
 esac
+if [ "$1" = setup:install ]; then
+  exec sh "$(dirname "$0")/install"
+fi
 exec php bin/magento "$@" --no-interaction

@@ -192,7 +192,7 @@ A file that a process writes, such as a file in var/log, is in the instance of t
         message
       }
     }
-    ... on CommandRun {
+    ... on CommandRunChange {
       actions {
         shellAttach {
           allowed

@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"golang.org/x/term"
 )
 
 func databaseCommand() *cobra.Command {
@@ -31,24 +30,25 @@ Without --into-running, the import fills a new database server, checks it and sw
 
 With --into-running, the import loads into the running database server: each database of the file is replaced, and each other database stays. A snapshot of the database disk before the load is the rollback. A file without database names loads into --database, or into the main database of the app.
 
-When the import asks for the values of the imported data, the CLI sends each --variable that it asks for, and asks for each other value on the terminal.
+Each --variable is a value of the data of the file, such as the MAGENTO_CRYPT_KEY of the current server: one per variable of the recipe with an import label (Environment.importVariables). A variable without a value keeps the value of the environment. The import refuses a variable that the environment holds no value of and that the request does not bring.
 
 The CLI prints the address of the import in the console, each step of the import and each sentence of a step that waits, such as an owner approval. An import that waits for an approval prints the command that approves it. The command exits with 1 when the import fails.`,
 		Example: `  deployyy database import shops.sql.gz --environment acme/shop/laravel/preview-1 --into-running
-  deployyy database import imports/shop_9999.sql.gz --environment acme/shop/laravel/main --into-running --database shop_9999`,
+  deployyy database import imports/shop_9999.sql.gz --environment acme/shop/laravel/main --into-running --database shop_9999
+  deployyy database import shop.sql.gz --environment acme/shop/magento/main -v MAGENTO_CRYPT_KEY=<key of the current server>`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
 			ctx := command.Context()
 			if !running && (name != "" || noSnapshot) {
 				return errors.New("--database and --no-snapshot take --into-running")
 			}
-			values := map[string]string{}
+			values := []map[string]string{}
 			for _, variable := range variables {
 				key, value, found := strings.Cut(variable, "=")
 				if !found {
 					return fmt.Errorf("Variable %q has no value. Write NAME=value", variable)
 				}
-				values[key] = value
+				values = append(values, map[string]string{"key": key, "value": value})
 			}
 			target, err := findEnvironment(ctx, environment)
 			if err != nil {
@@ -78,7 +78,7 @@ The CLI prints the address of the import in the console, each step of the import
 			} else if fileID, err = storedFile(ctx, target.ProjectID, args[0]); err != nil {
 				return err
 			}
-			input := map[string]any{"environmentId": target.ID, "service": service, "file": fileID, "freeze": freeze, "idempotencyKey": rand.Text()}
+			input := map[string]any{"environmentId": target.ID, "service": service, "file": fileID, "freeze": freeze, "variables": values, "idempotencyKey": rand.Text()}
 			if running {
 				input["into"] = "RUNNING"
 				if name != "" {
@@ -100,7 +100,7 @@ The CLI prints the address of the import in the console, each step of the import
 			if err != nil {
 				return err
 			}
-			return followImport(ctx, environment, created.DatabaseImport.Change.ID, values)
+			return followImport(ctx, environment, created.DatabaseImport.Change.ID)
 		},
 	}
 	load.Flags().StringVar(&environment, "environment", "", "the environment as <team>/<project>/<app>/<branch>")
@@ -109,7 +109,7 @@ The CLI prints the address of the import in the console, each step of the import
 	load.Flags().StringVar(&name, "database", "", "the database that a file without database names loads into")
 	load.Flags().BoolVar(&noSnapshot, "no-snapshot", false, "load without the snapshot of the database disk before the load; nothing undoes the import then")
 	load.Flags().BoolVar(&freeze, "freeze", false, "stop the processes and show the maintenance page while the data moves")
-	load.Flags().StringArrayVarP(&variables, "variable", "v", nil, "a value of the imported data as NAME=value, such as APP_KEY")
+	load.Flags().StringArrayVarP(&variables, "variable", "v", nil, "a value of the data of the file as NAME=value, such as MAGENTO_CRYPT_KEY")
 	_ = load.MarkFlagRequired("environment")
 	database.AddCommand(load)
 	return database
@@ -237,145 +237,51 @@ func storedFile(ctx context.Context, projectID, name string) (string, error) {
 	return "", fmt.Errorf("%s is no local file and no stored file of the Files area", name)
 }
 
-// The keys of the answer of `changeAnswer` for the credential fields of an INPUT step, with the question on a terminal.
-var answerFields = map[string]struct{ key, label string }{
-	"USERNAME":        {"username", "Database user"},
-	"PASSWORD":        {"password", "Database password"},
-	"SSH_PRIVATE_KEY": {"sshPrivateKey", "SSH private key"},
-	"SSH_KNOWN_HOSTS": {"sshKnownHosts", "SSH known hosts"},
-	"ACCESS_KEY":      {"accessKey", "Access key"},
-	"SECRET_KEY":      {"secretKey", "Secret key"},
-}
-
-// What an INPUT step asks for.
-type stepInput struct {
-	Fields []struct {
-		Field    string
-		Required bool
-		Saved    *bool
-	}
-	Variables []struct {
-		Name, Label string
-		Saved       *bool
-	}
-}
-
-// Answers the INPUT step of change: each value of values that the step asks for, and each other value that it needs from the terminal.
-func answerInput(ctx context.Context, changeID string, input stepInput, values map[string]string) error {
-	ask := func(name, label string) (string, error) {
-		if value, given := values[name]; given {
-			return value, nil
-		}
-		if !term.IsTerminal(int(os.Stdin.Fd())) {
-			return "", fmt.Errorf("The import asks for %s. Set it with -v %s=value", label, name)
-		}
-		fmt.Fprintf(os.Stderr, "%s: ", label)
-		value, err := term.ReadPassword(int(os.Stdin.Fd()))
-		fmt.Fprintln(os.Stderr)
-		return string(value), err
-	}
-	answer := map[string]any{}
-	for _, field := range input.Fields {
-		known, listed := answerFields[field.Field]
-		if !listed || !field.Required || field.Saved != nil && *field.Saved {
-			continue
-		}
-		value, err := ask(field.Field, known.label)
-		if err != nil {
-			return err
-		}
-		answer[known.key] = value
-	}
-	answered := []map[string]string{}
-	for _, variable := range input.Variables {
-		if variable.Saved != nil && *variable.Saved {
-			continue
-		}
-		value, err := ask(variable.Name, variable.Label)
-		if err != nil {
-			return err
-		}
-		answered = append(answered, map[string]string{"name": variable.Name, "value": value})
-	}
-	answer["variables"] = answered
-	_, err := query[struct{}](ctx, `mutation ($input: ChangeAnswerInput!) {
-  changeAnswer(input: $input) {
-    clientMutationId
-  }
-}`, map[string]any{"input": map[string]any{"id": changeID, "input": answer}})
-	return err
-}
-
 // changeLink is the address of the change in the console, on the Changes page of the environment <team>/<project>/<app>/<branch>.
 func changeLink(environment, changeID string) string {
 	return apiOrigin() + "/" + environment + "/~/changes?change=" + url.QueryEscape(changeID)
 }
 
-// Prints the console address of the import, each new sentence of the import and of each step that runs or waits until the import ends, answers its INPUT step, and prints how to approve the switch.
-func followImport(ctx context.Context, environment, changeID string, values map[string]string) error {
-	said, asked, answered := "", false, false
+// Prints the console address of the import, each new sentence of the import and of each step that runs or waits until the import ends, and how to approve the switch.
+func followImport(ctx context.Context, environment, changeID string) error {
+	said, asked := "", false
 	steps := map[string]string{}
 	fmt.Fprintf(os.Stderr, "Import: %s\n", changeLink(environment, changeID))
 	for {
 		read, err := query[struct {
 			Node *struct {
-				Status *struct {
-					Phase, Message string
-					Steps          []struct {
-						Kind, Name string
-						Sentence   string
-						StartedAt  *string
-						FinishedAt *string
-						Activity   *struct {
-							Done, Of int64
-							Unit     string
-						}
-						Input *stepInput
+				State, Message string
+				Steps          []struct {
+					Name, State string
+					Detail      *string
+					Activity    *struct {
+						Done, Of int64
+						Unit     string
 					}
 				}
 				Actions *struct {
 					Approve struct{ Allowed bool }
-					Answer  struct{ Allowed bool }
 				}
 			}
 		}](ctx, `query ($id: ID!) {
   node(id: $id) {
-    ... on DatabaseImport {
-      status {
-        phase
-        message
-        ... on DatabaseImportStatus {
-          steps {
-            kind
-            name
-            sentence
-            startedAt
-            finishedAt
-            activity {
-              done
-              of
-              unit
-            }
-            input {
-              fields {
-                field
-                required
-                saved
-              }
-              variables {
-                name
-                label
-                saved
-              }
-            }
+    ... on DatabaseImportChange {
+      state
+      message
+      steps {
+        name
+        state
+        detail
+        ... on WorkStep {
+          activity {
+            done
+            of
+            unit
           }
         }
       }
       actions {
         approve {
-          allowed
-        }
-        answer {
           allowed
         }
       }
@@ -385,13 +291,13 @@ func followImport(ctx context.Context, environment, changeID string, values map[
 		if err != nil {
 			return err
 		}
-		if read.Node == nil || read.Node.Status == nil {
+		if read.Node == nil || read.Node.State == "" {
 			return errors.New("The import is gone")
 		}
-		status := read.Node.Status
-		line := status.Message
-		for _, step := range status.Steps {
-			if status.Phase == "RUNNING" && step.FinishedAt == nil && step.Activity != nil && step.Activity.Of > 0 && step.Activity.Unit != "steps" {
+		change := read.Node
+		line := change.Message
+		for _, step := range change.Steps {
+			if step.State == "RUNNING" && step.Activity != nil && step.Activity.Of > 0 && step.Activity.Unit != "steps" {
 				line += fmt.Sprintf(" %d%% of %d %s.", min(step.Activity.Done*100/step.Activity.Of, 100), step.Activity.Of, step.Activity.Unit)
 			}
 		}
@@ -399,32 +305,26 @@ func followImport(ctx context.Context, environment, changeID string, values map[
 			said = line
 			fmt.Fprintf(os.Stderr, "%s %s\n", time.Now().UTC().Format(time.RFC3339), line)
 		}
-		// A step that waits names who acts, such as an owner who approves the load.
-		for _, step := range status.Steps {
-			sentence := strings.ReplaceAll(step.Sentence, "**", "")
-			if step.StartedAt != nil && step.FinishedAt == nil && sentence != "" && sentence != steps[step.Name] && sentence != line {
-				steps[step.Name] = sentence
-				fmt.Fprintf(os.Stderr, "%s %s\n", time.Now().UTC().Format(time.RFC3339), sentence)
+		// A step that waits names what it waits for, such as an approval.
+		for _, step := range change.Steps {
+			if step.Detail == nil || step.State != "RUNNING" && step.State != "WAITING" {
+				continue
+			}
+			if detail := strings.ReplaceAll(*step.Detail, "**", ""); detail != steps[step.Name] && detail != line {
+				steps[step.Name] = detail
+				fmt.Fprintf(os.Stderr, "%s %s\n", time.Now().UTC().Format(time.RFC3339), detail)
 			}
 		}
-		for _, step := range status.Steps {
-			if step.Kind == "INPUT" && step.StartedAt != nil && step.FinishedAt == nil && step.Input != nil && !answered && read.Node.Actions != nil && read.Node.Actions.Answer.Allowed {
-				if err := answerInput(ctx, changeID, *step.Input, values); err != nil {
-					return err
-				}
-				answered = true
-			}
-		}
-		if read.Node.Actions != nil && read.Node.Actions.Approve.Allowed && !asked {
+		if change.Actions != nil && change.Actions.Approve.Allowed && !asked {
 			asked = true
 			fmt.Fprintf(os.Stderr, "The import waits for an approval. Approve it in the console, or run:\n\n  deployyy graphql 'mutation ($input: ChangeApproveInput!) { changeApprove(input: $input) { changes { __typename } } }' -v 'input={\"ids\":[\"%s\"]}'\n\n", changeID)
 		}
 		switch {
-		case status.Phase == "SUCCEEDED":
-			fmt.Println(status.Message)
+		case change.State == "SUCCEEDED":
+			fmt.Println(change.Message)
 			return nil
-		case slices.Contains([]string{"FAILED", "CANCELLED", "REFUSED", "STOPPED"}, status.Phase):
-			return errors.New(status.Message)
+		case slices.Contains([]string{"FAILED", "CANCELLED", "REFUSED", "STOPPED"}, change.State):
+			return errors.New(change.Message)
 		}
 		select {
 		case <-ctx.Done():

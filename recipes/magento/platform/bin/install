@@ -16,7 +16,11 @@ if (!is_array($in)) {
     exit(1);
 }
 $email = $in["admin"]["email"] ?? "";
-if ($email !== "" && (strlen($email) > 128 || strpbrk($email, "\x27\"`$\\ <>,;") !== false
+if ($email === "") {
+    echo "The template input admin.email has no value. Create the project again with an admin email.\n";
+    exit(1);
+}
+if ((strlen($email) > 128 || strpbrk($email, "\x27\"`$\\ <>,;") !== false
     || filter_var($email, FILTER_VALIDATE_EMAIL) === false || !str_contains(strrchr($email, "@"), "."))) {
     echo "The admin email \"$email\" is invalid. Use one plain email address.\n";
     exit(1);
@@ -125,7 +129,7 @@ else
     --db-host="${DB_HOST:-db}${DB_PORT:+:$DB_PORT}" --db-name="$DB" --db-user="${DB_USER:-app}" --db-password="$DB_PASSWORD" \
     --base-url="https://$DEPLOYYY_URL/" --base-url-secure="https://$DEPLOYYY_URL/" \
     --admin-user=admin --admin-password="$MAGENTO_ADMIN_PASSWORD" --backend-frontname="$MAGENTO_ADMIN_PATH" \
-    --admin-email="${ADMIN_EMAIL:-admin@reachdigital.nl}" --admin-firstname="${ADMIN_FIRSTNAME:-Admin}" --admin-lastname="${ADMIN_LASTNAME:-User}" \
+    --admin-email="$ADMIN_EMAIL" --admin-firstname="${ADMIN_FIRSTNAME:-Admin}" --admin-lastname="${ADMIN_LASTNAME:-User}" \
     --search-engine=opensearch --opensearch-host="${SEARCH_HOST:-opensearch}" --opensearch-port="${SEARCH_PORT:-9200}" \
     --session-save=redis --session-save-redis-host="${SESSION_HOST:-redis-session}" --session-save-redis-port="${SESSION_PORT:-6379}" \
     --cache-backend=redis --cache-backend-redis-server="${CACHE_HOST:-redis-cache}" --cache-backend-redis-port="${CACHE_PORT:-6379}" \

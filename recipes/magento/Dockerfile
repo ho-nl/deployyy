@@ -7,10 +7,10 @@
 # .platform/* files win per file).
 #
 # Build-args (the hosted build resolves them):
-#   PHP_VERSION      — the line's default, 8.2 (2.4.6), 8.3 (2.4.7), 8.4 (2.4.8,
-#                      2.4.9, Mage-OS), or the project's choice among the
-#                      versions the line supports (8.5 on 2.4.9 and Mage-OS
-#                      once the platform offers it).
+#   PHP_VERSION      — the PHP minor resolved from composer.json, composer.lock
+#                      and the line's PHP range/default.
+#   BASE_IMAGE       — the digest-pinned base image from the recipe's `bases`,
+#                      defaulting to thecodingmachine/php:${PHP_VERSION}-v5-fpm-node22.
 #   PLATFORM_LOCALES — space-separated store-view locales for the DB-less
 #                      static-content:deploy (en_US default).
 #
@@ -26,17 +26,18 @@
 #     what static-content:deploy produced in app/etc/static_build.php and
 #     env.php pins exactly that (below, and .platform/env.php).
 ARG PHP_VERSION=8.4
+ARG BASE_IMAGE=thecodingmachine/php:${PHP_VERSION}-v5-fpm-node22
 
 # Stage 1: dependencies + compile + static content
 # The directories of the composer.json path repositories and the patches of
 # vaimo/composer-patches, for the dependency step: a change elsewhere in the
 # code keeps the dependency layer.
-FROM thecodingmachine/php:${PHP_VERSION}-v5-fpm-node22 AS dependency-sources
+FROM ${BASE_IMAGE} AS dependency-sources
 COPY . /tmp/src/
 RUN php /tmp/src/.platform/path-repositories.php /tmp/src /tmp/dependency-sources \
     && cd /tmp/src && php .platform/check-patches.php copy /tmp/dependency-sources
 
-FROM thecodingmachine/php:${PHP_VERSION}-v5-fpm-node22 AS builder
+FROM ${BASE_IMAGE} AS builder
 # Node.js tools print colour without a terminal; the build log keeps it.
 ARG FORCE_COLOR=1
 
@@ -316,7 +317,7 @@ RUN with=$(php -r '$l = json_decode((string) @file_get_contents("composer.lock")
 #
 # Node is in the runtime image: the cache-clean container of a dev box runs
 # mage-os/magento-cache-clean (cache-clean.js) on this image.
-FROM thecodingmachine/php:${PHP_VERSION}-v5-fpm-node22 AS php-fpm
+FROM ${BASE_IMAGE} AS php-fpm
 ARG PHP_VERSION
 # The PHP version of the role `app`, read by the operator (docs/MANUAL-BUILDS.md).
 LABEL app.deployyy.php="${PHP_VERSION}"

@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.19
-# PLATFORM BUILD RECIPE — Laravel (any PHP 8.2–8.4 project). The hosted build
+# PLATFORM BUILD RECIPE — Laravel. The hosted build
 # (deployyy-operator internal/build) overlays it into a project checkout
 # UNLESS the project ships its own Dockerfile (a repo-local Dockerfile wins
 # wholesale; repo-local .platform/* files win per file).
@@ -12,17 +12,19 @@
 #     (laravel-env + app-vars), never a baked .env;
 #   - target nginx: public/ and the server block, :8080, PHP to 127.0.0.1:9000.
 #
-# Build-args (the hosted build resolves them): PHP_VERSION from composer.json's
-# `require.php`.
+# Build-args (the hosted build resolves them):
+#   PHP_VERSION — resolved from composer.json, composer.lock and the line's PHP range/default.
+#   BASE_IMAGE  — digest-pinned base image from the recipe's `bases`.
 ARG PHP_VERSION=8.4
+ARG BASE_IMAGE=thecodingmachine/php:${PHP_VERSION}-v5-fpm-node22
 
 # The directories of the composer.json path repositories, for the dependency
 # step: a change elsewhere in the code keeps the dependency layer.
-FROM thecodingmachine/php:${PHP_VERSION}-v5-fpm-node22 AS path-repositories
+FROM ${BASE_IMAGE} AS path-repositories
 COPY . /tmp/src/
 RUN php /tmp/src/.platform/path-repositories.php /tmp/src /tmp/path-repositories
 
-FROM thecodingmachine/php:${PHP_VERSION}-v5-fpm-node22 AS builder
+FROM ${BASE_IMAGE} AS builder
 # Node.js tools print colour without a terminal; the build log keeps it.
 ARG FORCE_COLOR=1
 ENV PHP_EXTENSION_GD=1 PHP_EXTENSION_INTL=1 PHP_EXTENSION_BCMATH=1 \
@@ -95,7 +97,7 @@ RUN with=$(php -r '$l = json_decode((string) @file_get_contents("composer.lock")
       rm -rf /tmp/otel && mkdir /tmp/otel; \
     fi
 
-FROM thecodingmachine/php:${PHP_VERSION}-v5-fpm AS php-fpm
+FROM ${BASE_IMAGE} AS php-fpm
 ARG PHP_VERSION
 # The PHP version of the role `app`, read by the operator (docs/MANUAL-BUILDS.md).
 LABEL app.deployyy.php="${PHP_VERSION}"

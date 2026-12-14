@@ -112,6 +112,17 @@ module, if you need one, goes in your `composer.json`.
 A regular expression location in your file comes before the locations of the
 recipe, so nginx matches it first.
 
+### Visitor address
+
+Each request to a process holds the visitor address in `X-Real-IP` and as
+the one value of `X-Forwarded-For`. The gateway replaces the values that a
+visitor sends. PHP of Magento, Mage-OS and Laravel reads the same address in
+`REMOTE_ADDR`.
+
+```ts
+const visitor = request.headers.get('x-real-ip')
+```
+
 ## How the build works
 
 1. **Release line.** The build reads the release line from

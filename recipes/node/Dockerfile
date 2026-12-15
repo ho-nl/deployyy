@@ -26,7 +26,9 @@ FROM node:${NODE_VERSION}-bookworm-slim AS builder
 ARG FORCE_COLOR=1
 ARG DEPLOYYY_APP_DIR=.
 ARG DEPLOYYY_INSTALL_COMMAND=""
+ARG DEPLOYYY_INSTALL_COMMAND_B64=""
 ARG DEPLOYYY_BUILD_COMMAND=""
+ARG DEPLOYYY_BUILD_COMMAND_B64=""
 ARG DEPLOYYY_OUTPUT_DIRECTORY=""
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0 CI=1
 WORKDIR /app
@@ -43,8 +45,14 @@ RUN --mount=type=secret,id=build-env,required=false \
     if [ -f pnpm-lock.yaml ]; then pm=pnpm; \
     elif [ -f yarn.lock ]; then pm=yarn; \
     else pm=npm; fi; \
+    if [ -n "$DEPLOYYY_INSTALL_COMMAND_B64" ]; then \
+      DEPLOYYY_INSTALL_COMMAND="$(printf '%s' "$DEPLOYYY_INSTALL_COMMAND_B64" | base64 -d)"; \
+    fi; \
+    if [ -n "$DEPLOYYY_BUILD_COMMAND_B64" ]; then \
+      DEPLOYYY_BUILD_COMMAND="$(printf '%s' "$DEPLOYYY_BUILD_COMMAND_B64" | base64 -d)"; \
+    fi; \
     if [ -n "$DEPLOYYY_INSTALL_COMMAND" ]; then \
-      echo "==> $DEPLOYYY_INSTALL_COMMAND"; \
+      printf '==> %s\n' "$DEPLOYYY_INSTALL_COMMAND"; \
       sh -ec "$DEPLOYYY_INSTALL_COMMAND"; \
     elif [ "$pm" = "pnpm" ]; then pnpm install --frozen-lockfile; \
     elif [ "$pm" = "yarn" ]; then \
@@ -55,7 +63,7 @@ RUN --mount=type=secret,id=build-env,required=false \
     cd "/app/$DEPLOYYY_APP_DIR"; \
     PATH="$PWD/node_modules/.bin:/app/node_modules/.bin:$PATH"; export PATH; \
     if [ -n "$DEPLOYYY_BUILD_COMMAND" ]; then \
-      echo "==> $DEPLOYYY_BUILD_COMMAND"; \
+      printf '==> %s\n' "$DEPLOYYY_BUILD_COMMAND"; \
       sh -ec "$DEPLOYYY_BUILD_COMMAND"; \
     elif node -e 'process.exit(require("./package.json").scripts?.build ? 0 : 1)'; then \
       "$pm" run build; \

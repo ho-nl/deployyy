@@ -70,20 +70,33 @@ RUN cp .platform/cache-handler.mjs deployyy-cache-store.mjs \
     && node .platform/inject-instrumentation.mjs
 # The commit sha as the Next build id (inject-next-config.mjs).
 ARG DEPLOYYY_BUILD_ID=""
+ARG DEPLOYYY_INSTALL_COMMAND=""
+ARG DEPLOYYY_BUILD_COMMAND=""
 RUN --mount=type=secret,id=build-env,required=false \
     set -eu; \
     if [ -f /run/secrets/build-env ]; then set -a; . /run/secrets/build-env; set +a; \
       echo "Build variables: $(sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' /run/secrets/build-env | tr '\n' ' ')"; fi; \
     cd /app; \
-    if [ -f pnpm-lock.yaml ]; then pm=pnpm; pnpm install --frozen-lockfile; \
+    if [ -f pnpm-lock.yaml ]; then pm=pnpm; \
     elif [ -f yarn.lock ]; then pm=yarn; \
+    else pm=npm; fi; \
+    if [ -n "$DEPLOYYY_INSTALL_COMMAND" ]; then \
+      echo "==> $DEPLOYYY_INSTALL_COMMAND"; \
+      sh -ec "$DEPLOYYY_INSTALL_COMMAND"; \
+    elif [ "$pm" = "pnpm" ]; then pnpm install --frozen-lockfile; \
+    elif [ "$pm" = "yarn" ]; then \
       if [ "$(yarn --version | cut -d. -f1)" = "1" ]; then yarn install --frozen-lockfile; \
       else yarn install --immutable; fi; \
-    elif [ -f package-lock.json ]; then pm=npm; npm ci; \
-    else pm=npm; npm install; fi; \
+    elif [ -f package-lock.json ]; then npm ci; \
+    else npm install; fi; \
     cd "/app/$DEPLOYYY_APP_DIR"; \
-    if node -e 'process.exit(require("./package.json").scripts?.build ? 0 : 1)'; then \
-      "$pm" run build; else npx --no-install next build; fi; \
+    PATH="$PWD/node_modules/.bin:/app/node_modules/.bin:$PATH"; export PATH; \
+    if [ -n "$DEPLOYYY_BUILD_COMMAND" ]; then \
+      echo "==> $DEPLOYYY_BUILD_COMMAND"; \
+      sh -ec "$DEPLOYYY_BUILD_COMMAND"; \
+    elif node -e 'process.exit(require("./package.json").scripts?.build ? 0 : 1)'; then \
+      "$pm" run build; \
+    else npx --no-install next build; fi; \
     test -f ".next/standalone/$DEPLOYYY_APP_DIR/server.js" || { \
       echo "FATAL: next build produced no .next/standalone/$DEPLOYYY_APP_DIR/server.js."; \
       echo "Set outputFileTracingRoot to the root of the workspace, or remove outputFileTracingRoot from next.config."; \

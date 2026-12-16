@@ -18,8 +18,12 @@
  * handler's own replacer format.
  *
  * The route list comes from .next/prerender-manifest.json, the build's own
- * record of what it prerendered. The value shape follows the Next major the
- * project builds with, because Next renamed the cache kinds in 15:
+ * record of what it prerendered (both concrete `routes` and `dynamicRoutes`
+ * fallback shells). Next.js 16.5 scopes response cache keys under
+ * `/route-cache/<kind>/<sha256>/$<route>` and records the exact key in
+ * `routeCache.key` of each `.meta` file; older versions key by route path.
+ * The value shape follows the Next major the project builds with, because Next
+ * renamed the cache kinds in 15:
  *   Next 13/14: { kind: 'PAGE', html, pageData }    pageData = JSON (pages
  *               router) or the RSC payload as a string (app router)
  *   Next 15+:   { kind: 'PAGES', html, pageData }   pages router
@@ -57,9 +61,10 @@ function readJson(path) {
 
 const b64 = (buf) => ({ __b: buf.toString('base64') })
 
-/** One prerendered route -> the handler value, or null when not seedable. */
+/** One prerendered route -> { key, value }, or null when not seedable. */
 function entryFor(route) {
   const file = route === '/' ? 'index' : route.slice(1)
+  const defaultKey = route === '/' ? '/index' : route
   const appBase = join(NEXT_DIR, 'server', 'app', file)
   const pagesBase = join(NEXT_DIR, 'server', 'pages', file)
 
@@ -67,9 +72,11 @@ function entryFor(route) {
     const html = readFileSync(`${appBase}.html`, 'utf8')
     const meta = readJson(`${appBase}.meta`) ?? {}
     const rscPath = `${appBase}.rsc`
-    if (!existsSync(rscPath)) return null
-    const rsc = readFileSync(rscPath)
+    const hasRsc = existsSync(rscPath)
     if (nextMajor >= 15) {
+      // Postponed PPR routes and fallback shells write .html + .meta (with
+      // `postponed`) and .segments/, without a full .rsc payload.
+      if (!hasRsc && meta.postponed == null) return null
       let segmentData
       if (Array.isArray(meta.segmentPaths)) {
         const entries = []
@@ -80,32 +87,46 @@ function entryFor(route) {
         segmentData = { __m: entries }
       }
       return {
-        kind: 'APP_PAGE',
+        key: meta.routeCache?.key ?? defaultKey,
+        value: {
+          kind: 'APP_PAGE',
+          html,
+          rscData: hasRsc ? b64(readFileSync(rscPath)) : undefined,
+          postponed: meta.postponed,
+          headers: meta.headers,
+          status: meta.status,
+          segmentData,
+        },
+      }
+    }
+    if (!hasRsc) return null
+    return {
+      key: defaultKey,
+      value: {
+        kind: 'PAGE',
         html,
-        rscData: b64(rsc),
+        pageData: readFileSync(rscPath, 'utf8'),
         postponed: meta.postponed,
         headers: meta.headers,
         status: meta.status,
-        segmentData,
-      }
-    }
-    return {
-      kind: 'PAGE',
-      html,
-      pageData: rsc.toString('utf8'),
-      postponed: meta.postponed,
-      headers: meta.headers,
-      status: meta.status,
+      },
     }
   }
 
-  if (existsSync(`${pagesBase}.html`) && existsSync(`${pagesBase}.json`)) {
-    return {
-      kind: nextMajor >= 15 ? 'PAGES' : 'PAGE',
-      html: readFileSync(`${pagesBase}.html`, 'utf8'),
-      pageData: JSON.parse(readFileSync(`${pagesBase}.json`, 'utf8')),
-      headers: {},
-      status: 200,
+  if (existsSync(`${pagesBase}.html`)) {
+    const meta = readJson(`${pagesBase}.meta`) ?? {}
+    const hasJson = existsSync(`${pagesBase}.json`)
+    if (hasJson || (nextMajor >= 15 && meta.routeCache?.isFallback)) {
+      return {
+        key: meta.routeCache?.key ?? defaultKey,
+        value: {
+          kind: nextMajor >= 15 ? 'PAGES' : 'PAGE',
+          html: readFileSync(`${pagesBase}.html`, 'utf8'),
+          pageData: hasJson ? JSON.parse(readFileSync(`${pagesBase}.json`, 'utf8')) : {},
+          headers: meta.headers ?? {},
+          status: meta.status ?? 200,
+        },
+      }
     }
   }
   return null
@@ -127,16 +148,19 @@ if (nextMajor < 13 || nextMajor > 16) {
   )
 } else {
   const manifest = readJson(join(NEXT_DIR, 'prerender-manifest.json')) ?? { routes: {} }
-  for (const route of Object.keys(manifest.routes ?? {})) {
+  const routes = new Set([
+    ...Object.keys(manifest.routes ?? {}),
+    ...Object.keys(manifest.dynamicRoutes ?? {}),
+  ])
+  for (const route of routes) {
     if (route === '/_not-found' || route === '/404' || route === '/500') continue
-    const value = entryFor(route)
-    if (!value) continue
-    const key = route === '/' ? '/index' : route
-    const json = JSON.stringify(value)
-    writeFileSync(join(dataDir, `${md5(key)}.json`), json)
+    const entry = entryFor(route)
+    if (!entry) continue
+    const json = JSON.stringify(entry.value)
+    writeFileSync(join(dataDir, `${md5(entry.key)}.json`), json)
     count++
     totalSize += json.length
-    console.log(`  ${key} (${value.kind}) -> ${md5(key)}.json (${(json.length / 1024).toFixed(1)}KB)`)
+    console.log(`  ${entry.key} (${entry.value.kind}) -> ${md5(entry.key)}.json (${(json.length / 1024).toFixed(1)}KB)`)
   }
 }
 

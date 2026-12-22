@@ -15,6 +15,10 @@
  *                          imports the cache store, <root>/deployyy-cache-store.mjs
  *                          (cache-handler.mjs, copied by the Dockerfile),
  *                          and in the Edge Runtime it caches nothing.
+ *   cacheHandlers       -> <root>/deployyy-use-cache-handler.mjs for "use cache"
+ *                          and "use cache: remote", on Next.js 16 and later,
+ *                          built as the cacheHandler above. A handler of the
+ *                          project under the same name stays.
  *   cacheMaxMemorySize  -> 0. Every replica must read the shared store: an
  *                          in-memory layer keeps a stale copy per pod after a
  *                          revalidation on another pod (docs/GC-CACHE.md in
@@ -39,8 +43,9 @@
  * Why a wrapper and not NEXT_CACHE_HANDLER_PATH: Next 14 has no such
  * variable, and no Next version has one for cacheMaxMemorySize.
  *
- * A project that sets its own `cacheHandler` keeps it (and its memory
- * setting): the build prints a warning and does not override it. A project
+ * A project that sets its own `cacheHandler` keeps it (with its memory
+ * setting and its `cacheHandlers`): the build prints a warning and does not
+ * override them. A project
  * that sets `output: 'export'` has no server to run, so the build stops.
  *
  * The wrapper accepts every config shape Next accepts: an object, a promise,
@@ -54,6 +59,7 @@ const root = process.cwd()
 const appDir = path.normalize(process.env.DEPLOYYY_APP_DIR || '.')
 const workspaceRoot = appDir === '.' ? null : path.resolve(root, ...appDir.split(path.sep).map(() => '..'))
 const HANDLER = 'deployyy-cache-handler.mjs'
+const USE_CACHE_HANDLER = 'deployyy-use-cache-handler.mjs'
 const STORE = 'deployyy-cache-store.mjs'
 
 if (!fs.existsSync(path.join(root, STORE))) {
@@ -82,6 +88,24 @@ export default class CacheHandler {
     if (this.#store) await (await this.#store).revalidateTag(...args)
   }
   resetRequestCache() {}
+}
+`,
+)
+fs.writeFileSync(
+  path.join(root, USE_CACHE_HANDLER),
+  `// GENERATED AT BUILD TIME by the deployyy platform build (inject-next-config.mjs).
+let store
+const call = async (name, fallback, args) => {
+  if (process.env.NEXT_RUNTIME === 'edge') return fallback
+  store ??= import(/* webpackIgnore: true */ /* turbopackIgnore: true */ ${JSON.stringify(path.join(root, STORE))}).then((m) => m.useCache)
+  return (await store)[name](...args)
+}
+export default {
+  get: (...args) => call('get', undefined, args),
+  set: (...args) => call('set', undefined, args),
+  refreshTags: (...args) => call('refreshTags', undefined, args),
+  getExpiration: (...args) => call('getExpiration', 0, args),
+  updateTags: (...args) => call('updateTags', undefined, args),
 }
 `,
 )
@@ -130,6 +154,7 @@ import { fileURLToPath } from 'node:url'
 
 const nextMajor = Number(createRequire(import.meta.url)('next/package.json').version.split('.')[0])
 const handler = path.join(path.dirname(fileURLToPath(import.meta.url)), '${HANDLER}')
+const useCacheHandler = path.join(path.dirname(handler), '${USE_CACHE_HANDLER}')
 const workspaceRoot = ${JSON.stringify(workspaceRoot)}
 const loaded${isTs ? ': any' : ''} = (project${isTs ? ' as any' : ''}).default ?? project
 
@@ -154,6 +179,7 @@ export default async function deployyyConfig(phase${isTs ? ': string' : ''}, ctx
   } else {
     config.cacheHandler = handler
     config.cacheMaxMemorySize = 0
+    if (nextMajor >= 16) config.cacheHandlers = { default: useCacheHandler, remote: useCacheHandler, ...config.cacheHandlers }
   }
   return config
 }
@@ -162,6 +188,6 @@ export default async function deployyyConfig(phase${isTs ? ': string' : ''}, ctx
 fs.writeFileSync(path.join(root, wrapperName), body)
 console.log(
   `Next config: ${original ? `${original} renamed to ${projectFile}` : 'none in the project'}. ` +
-    `${wrapperName} adds cacheHandler=${HANDLER}, cacheMaxMemorySize=0 and output=standalone where unset` +
+    `${wrapperName} adds cacheHandler=${HANDLER}, cacheHandlers=${USE_CACHE_HANDLER} (Next.js 16), cacheMaxMemorySize=0 and output=standalone where unset` +
     `${workspaceRoot ? `, and outputFileTracingRoot=${workspaceRoot} where unset` : ''}.`,
 )

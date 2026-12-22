@@ -30,21 +30,29 @@
  * remove entries of superseded builds one hour after a newer build appeared
  * (old and new pods overlap during a rolling deploy). Fetch entries and tag
  * stamps are shared across builds on purpose.
+ *
+ * `useCache` is the handler of `"use cache"` and `"use cache: remote"` (Next 16
+ * `cacheHandlers`), on the same volume with the same tag stamps.
  */
 import fs from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 
 const CACHE_DIR = process.env.CACHE_DIR || path.join(/*turbopackIgnore: true*/ process.cwd(), '.next', 'cache', 'shared')
 const BUILD_GRACE_MS = 60 * 60 * 1000
 const EVICTION_INTERVAL_MS = 10 * 60 * 1000
+const SWEEP_INTERVAL_MS = 60 * 60 * 1000
+const MAX_KEEP_MS = 365 * 24 * 60 * 60 * 1000
+// The attribute cache of the volume (actimeo=1) already delays a stamp of another replica by this time.
+const STAMP_MEMO_MS = 1000
 
 const dirs = {
   builds: () => path.join(/*turbopackIgnore: true*/ CACHE_DIR, '_builds'),
   tags: () => path.join(/*turbopackIgnore: true*/ CACHE_DIR, '_tags'),
   data: (buildId) => path.join(/*turbopackIgnore: true*/ CACHE_DIR, 'data', buildId),
   fetch: () => path.join(/*turbopackIgnore: true*/ CACHE_DIR, 'fetch'),
+  useCache: () => path.join(/*turbopackIgnore: true*/ dirs.data(CacheHandler.buildId), 'use-cache'),
 }
 
 function md5(str) {
@@ -69,7 +77,7 @@ function reviver(_key, value) {
 
 async function atomicWrite(filePath, data) {
   await fs.mkdir(/*turbopackIgnore: true*/ path.dirname(filePath), { recursive: true })
-  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`
+  const tmp = `${filePath}.${randomUUID()}.tmp`
   await fs.writeFile(/*turbopackIgnore: true*/ tmp, data)
   await fs.rename(/*turbopackIgnore: true*/ tmp, filePath)
 }
@@ -81,6 +89,44 @@ async function safeReadFile(filePath, encoding) {
     if (err.code === 'ENOENT') return null
     throw err
   }
+}
+
+// A tag stamp is the text `<expired> <stale>`, both in milliseconds. An entry older than `stale` is regenerated. An entry
+// older than `expired` is not served from the moment `expired` on, which lies ahead for revalidateTag(tag, profile).
+const stamps = new Map()
+
+async function stampTags(tags, durations) {
+  const now = Date.now()
+  const stamp = durations
+    ? { expired: durations.expire === undefined ? 0 : now + durations.expire * 1000, stale: now }
+    : { expired: now, stale: 0 }
+  await Promise.all(
+    tags.map(async (tag) => {
+      await atomicWrite(path.join(/*turbopackIgnore: true*/ dirs.tags(), md5(tag)), `${stamp.expired} ${stamp.stale}`)
+      stamps.set(tag, { readAt: Date.now(), stamp })
+    }),
+  )
+}
+
+function readStamp(tag) {
+  const known = stamps.get(tag)
+  if (known && Date.now() - known.readAt < STAMP_MEMO_MS) return known.stamp
+  if (stamps.size > 10000) stamps.clear()
+  const stamp = safeReadFile(path.join(/*turbopackIgnore: true*/ dirs.tags(), md5(tag)), 'utf8').then((content) => {
+    const [expired, stale] = (content ?? '').split(' ').map((part) => parseInt(part, 10) || 0)
+    return { expired, stale: stale ?? 0 }
+  })
+  stamps.set(tag, { readAt: Date.now(), stamp })
+  stamp.catch(() => stamps.delete(tag))
+  return stamp
+}
+
+/** What the stamps of the tags say about an entry of the moment timestamp: 'expired', 'stale' or 'fresh'. */
+async function tagState(tags, timestamp) {
+  const found = await Promise.all(tags.map(readStamp))
+  const now = Date.now()
+  if (found.some(({ expired }) => expired >= timestamp && expired <= now)) return 'expired'
+  return found.some(({ stale }) => stale >= timestamp) ? 'stale' : 'fresh'
 }
 
 let initialized = false
@@ -139,6 +185,23 @@ export default class CacheHandler {
         await fs.rm(/*turbopackIgnore: true*/ path.join(/*turbopackIgnore: true*/ CACHE_DIR, '_seeded', buildId), { force: true })
       } catch {}
     }
+    await this.#sweepUseCache()
+  }
+
+  // The mtime of a `use cache` entry is the moment it expires. One replica sweeps per interval.
+  async #sweepUseCache() {
+    const marker = path.join(/*turbopackIgnore: true*/ dirs.data(CacheHandler.buildId), '_swept')
+    const last = parseInt((await safeReadFile(marker, 'utf8')) ?? '0', 10)
+    if (Date.now() - last < SWEEP_INTERVAL_MS) return
+    await atomicWrite(marker, Date.now().toString())
+    for await (const { name } of await fs.opendir(/*turbopackIgnore: true*/ dirs.useCache())) {
+      const file = path.join(/*turbopackIgnore: true*/ dirs.useCache(), name)
+      try {
+        const { mtimeMs } = await fs.stat(/*turbopackIgnore: true*/ file)
+        // A temporary file has the moment of its write.
+        if (mtimeMs < Date.now() - (name.endsWith('.tmp') ? BUILD_GRACE_MS : 0)) await fs.rm(/*turbopackIgnore: true*/ file, { force: true })
+      } catch {}
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -167,14 +230,8 @@ export default class CacheHandler {
     }
   }
 
-  async revalidateTag(tags, _durations) {
-    if (typeof tags === 'string') tags = [tags]
-    const expired =
-      _durations?.expire !== undefined ? Date.now() + _durations.expire * 1000 : Date.now()
-
-    await Promise.all(
-      tags.map((tag) => atomicWrite(path.join(/*turbopackIgnore: true*/ dirs.tags(), md5(tag)), expired.toString())),
-    )
+  async revalidateTag(tags, durations) {
+    await stampTags(typeof tags === 'string' ? [tags] : tags, durations)
   }
 
   resetRequestCache() {}
@@ -190,7 +247,7 @@ export default class CacheHandler {
 
     const combinedTags = [...(data.tags || []), ...(ctx?.tags || []), ...(ctx?.softTags || [])]
     if (combinedTags.some((t) => CacheHandler.revalidatedTags.includes(t))) return null
-    if (await this.#areTagsExpired(combinedTags, mtimeMs)) return null
+    if ((await tagState(combinedTags, mtimeMs)) !== 'fresh') return null
 
     return { lastModified: mtimeMs, value: data }
   }
@@ -213,7 +270,7 @@ export default class CacheHandler {
     if (typeof tagsHeader === 'string') {
       const cacheTags = tagsHeader.split(',').filter(Boolean)
       if (cacheTags.some((t) => CacheHandler.revalidatedTags.includes(t))) return null
-      if (await this.#areTagsExpired(cacheTags, mtimeMs)) return null
+      if ((await tagState(cacheTags, mtimeMs)) !== 'fresh') return null
     }
 
     return { lastModified: mtimeMs, value: data }
@@ -225,20 +282,69 @@ export default class CacheHandler {
       JSON.stringify(data, replacer),
     )
   }
+}
 
-  // ---------------------------------------------------------------------------
-  // Tag expiry
-  // ---------------------------------------------------------------------------
+// The sets of this process that still run: a get of the same key waits for the entry.
+const pendingSets = new Map()
 
-  async #areTagsExpired(tags, lastModified) {
-    if (!tags.length) return false
+// The arguments of a cached function are part of the key, so the key can hold text of a visitor: sha256.
+const useCacheFile = (key) => path.join(/*turbopackIgnore: true*/ dirs.useCache(), createHash('sha256').update(key).digest('hex'))
 
-    const checks = tags.map(async (tag) => {
-      const content = await safeReadFile(path.join(/*turbopackIgnore: true*/ dirs.tags(), md5(tag)), 'utf8')
-      if (!content) return false
-      return parseInt(content, 10) >= lastModified
-    })
+/** The `"use cache"` handler. A file holds one line of JSON with the facts of the entry, then the bytes of its value. */
+export const useCache = {
+  async get(key, softTags) {
+    try {
+      await pendingSets.get(key)
+      const file = await safeReadFile(useCacheFile(key))
+      if (!file) return undefined
+      const end = file.indexOf(10)
+      const entry = JSON.parse(file.toString('utf8', 0, end))
+      if (Date.now() > entry.timestamp + entry.expire * 1000) return undefined
+      const state = await tagState([...entry.tags, ...softTags], entry.timestamp)
+      if (state === 'expired') return undefined
+      return {
+        ...entry,
+        // Next.js serves the entry and regenerates it in the background.
+        revalidate: state === 'stale' ? -1 : entry.revalidate,
+        value: new ReadableStream({
+          start(controller) {
+            if (file.length > end + 1) controller.enqueue(new Uint8Array(file.subarray(end + 1)))
+            controller.close()
+          },
+        }),
+      }
+    } catch (err) {
+      console.error('[cache-handler] use cache get error:', err.message)
+      return undefined
+    }
+  },
 
-    return (await Promise.all(checks)).some(Boolean)
-  }
+  async set(key, pendingEntry) {
+    let resolve
+    const promise = new Promise((done) => (resolve = done))
+    pendingSets.set(key, promise)
+    try {
+      const { value, ...entry } = await pendingEntry
+      // Next.js regenerates an entry with expire 0 at each read.
+      if (entry.expire === 0) return
+      const chunks = [Buffer.from(`${JSON.stringify(entry)}\n`)]
+      for await (const chunk of value) chunks.push(chunk)
+      const file = useCacheFile(key)
+      await atomicWrite(file, Buffer.concat(chunks))
+      const keepUntil = new Date(Math.min(entry.timestamp + entry.expire * 1000, Date.now() + MAX_KEEP_MS))
+      await fs.utimes(/*turbopackIgnore: true*/ file, keepUntil, keepUntil)
+    } catch (err) {
+      console.error('[cache-handler] use cache set error:', err.message)
+    } finally {
+      if (pendingSets.get(key) === promise) pendingSets.delete(key)
+      resolve()
+    }
+  },
+
+  // get reads the stamps of the tags and of the soft tags.
+  async refreshTags() {},
+  async getExpiration() {
+    return Infinity
+  },
+  updateTags: stampTags,
 }

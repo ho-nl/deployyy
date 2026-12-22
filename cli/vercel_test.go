@@ -1,0 +1,233 @@
+package main
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+// fakeVercel puts a Vercel CLI in PATH that answers each address from answers and records the addresses.
+func fakeVercel(t *testing.T, answers map[string]string) func() string {
+	folder := t.TempDir()
+	script := `#!/bin/sh
+if [ "$2" = "--help" ]; then echo "vercel api [endpoint] [options]"; exit 0; fi
+[ "$1 $3 $4 $5" = "api --scope acme-vercel --raw" ] || { echo "arguments: $*" >&2; exit 2; }
+echo "$2" >> "` + folder + `/calls"
+case "$2" in
+`
+	for address, answer := range answers {
+		script += "'" + address + "') cat <<'JSON'\n" + answer + "\nJSON\n;;\n"
+	}
+	script += `*) echo '{"error":{"code":"not_found","message":"Not found"}}'; exit 1;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(folder, "vercel"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", folder+":/usr/bin:/bin")
+	return func() string {
+		calls, _ := os.ReadFile(filepath.Join(folder, "calls"))
+		return string(calls)
+	}
+}
+
+// fakeConsole answers the GraphQL calls of the import and keeps the inputs of the mutations.
+type fakeConsole struct {
+	config, manifest, project string
+	inputs                    map[string][]any
+}
+
+func (console *fakeConsole) start(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("DEPLOYYY_TOKEN", "token")
+	console.inputs = map[string][]any{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Query     string
+			Variables map[string]any
+		}
+		json.NewDecoder(r.Body).Decode(&request)
+		mutation := func(name, answer string) {
+			console.inputs[name] = append(console.inputs[name], request.Variables["input"])
+			io.WriteString(w, answer)
+		}
+		switch {
+		case strings.Contains(request.Query, "projectCreate("):
+			mutation("projectCreate", `{"data":{"projectCreate":{"app":{"id":"app-1"}}}}`)
+		case strings.Contains(request.Query, "appCreate("):
+			mutation("appCreate", `{"data":{"appCreate":{"app":{"id":"app-2"}}}}`)
+		case strings.Contains(request.Query, "domainTemplateAdd("):
+			mutation("domainTemplateAdd", `{"errors":[{"message":"Another app holds shop.example.com"}]}`)
+		case strings.Contains(request.Query, "githubRepository"):
+			if request.Variables["ts"] != "main:apps/web/next.config.ts" {
+				t.Errorf("config address: %v", request.Variables["ts"])
+			}
+			text := func(value string) any {
+				if value == "" {
+					return nil
+				}
+				return map[string]string{"text": value}
+			}
+			json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"viewer": map[string]any{"githubRepository": map[string]any{
+				"configTS": text(console.config), "package": text(console.manifest),
+				"vercel": text(`{"crons":[{"path":"/api/cron","schedule":"0 5 * * *"}],"redirects":[]}`),
+			}}}})
+		case strings.Contains(request.Query, "appCreationOptions"):
+			io.WriteString(w, `{"data":{"node":{"appCreationOptions":{"recipe":{"name":"nextjs","displayName":"Next.js"},"images":[{"name":"app","traits":["NODE"],"staticOutput":false}],"processes":[{"name":"web","kind":"WEB","traits":["NODE"]}]}}}}`)
+		case strings.Contains(request.Query, "project(team"):
+			io.WriteString(w, `{"data":{"project":`+console.project+`}}`)
+		case strings.Contains(request.Query, "team(slug"):
+			io.WriteString(w, `{"data":{"team":{"id":"team-1"}}}`)
+		default:
+			t.Errorf("unexpected query %s", request.Query)
+		}
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("DEPLOYYY_API", server.URL)
+}
+
+var vercelAnswers = map[string]string{
+	"/v10/projects?limit=100": `{"projects":[
+		{"id":"prj_1","name":"web","framework":"nextjs","buildCommand":"pnpm build:web","installCommand":null,"outputDirectory":null,"rootDirectory":"apps/web","nodeVersion":"24.x","link":{"type":"github","org":"acme","repo":"Shop","productionBranch":"main"}},
+		{"id":"prj_2","name":"lab","framework":null,"nodeVersion":"24.x","link":{"type":"gitlab"}}],"pagination":{"count":2,"next":null,"prev":null}}`,
+	"/v10/projects/prj_1/env": `{"envs":[
+		{"id":"e1","key":"API_URL","type":"plain","target":["production","preview","development"],"comment":"The shop API"},
+		{"id":"e2","key":"API_KEY","type":"encrypted","value":"ciphertext","target":["production"]},
+		{"id":"e3","key":"STRIPE_KEY","type":"sensitive","target":["production","preview"]},
+		{"id":"e4","key":"FLAG","type":"encrypted","target":"preview","gitBranch":"beta"},
+		{"id":"e5","key":"VERCEL_URL","type":"system","target":["production"]}]}`,
+	"/v1/env?projectId=prj_1": `{"data":[
+		{"id":"s1","key":"API_KEY","type":"encrypted","target":["production","preview"]}],"pagination":{"count":1,"next":null,"prev":null}}`,
+	"/v9/projects/prj_1/domains?limit=100": `{"domains":[
+		{"name":"web.vercel.app","verified":true},{"name":"shop.example.com","verified":true},
+		{"name":"www.example.com","redirect":"shop.example.com","verified":true}],"pagination":{"count":3,"next":null,"prev":null}}`,
+	"/v10/projects/prj_2/env":              `{"envs":[]}`,
+	"/v1/env?projectId=prj_2":              `{"data":[],"pagination":{"count":0,"next":null,"prev":null}}`,
+	"/v9/projects/prj_2/domains?limit=100": `{"domains":[],"pagination":{"count":0,"next":null,"prev":null}}`,
+	"/v1/projects/prj_1/env/e1":            `{"type":"plain","value":"https://api.example.com/${id}"}`,
+	"/v1/projects/prj_1/env/e2":            `{"type":"encrypted","value":"production-key","decrypted":true}`,
+	"/v1/projects/prj_1/env/e4":            `{"type":"encrypted","value":"","decrypted":true}`,
+	"/v1/env/s1":                           `{"type":"encrypted","value":"shared-key","decrypted":true}`,
+}
+
+// The report names the missing values, the domains and what stays at Vercel. The report reads no value and writes nothing.
+func TestImportVercelReports(t *testing.T) {
+	calls := fakeVercel(t, vercelAnswers)
+	console := &fakeConsole{config: "export default {}", manifest: `{}`, project: "null"}
+	console.start(t)
+	output, err := run(t, "", "import", "vercel", "--scope", "acme-vercel", "--team", "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{
+		"  Repository     acme/Shop main apps/web\n",
+		"  App            acme/shop/web\n",
+		"  Recipe         Next.js\n",
+		"  Domain         shop.example.com\n",
+		"  Missing value  STRIPE_KEY (production)\n",
+		"  Missing value  STRIPE_KEY (staging, preview)\n",
+		"  Note           Cron job /api/cron (0 5 * * *) is not imported\n",
+		"  Note           vercel.json sets redirects, which Deployyy does not read\n",
+		"  Refused        Deployyy imports from GitHub. The code of the project is at gitlab\n",
+	} {
+		if !strings.Contains(output, line) {
+			t.Errorf("no line %q in\n%s", line, output)
+		}
+	}
+	if strings.Contains(calls(), "/env/") || len(console.inputs) > 0 {
+		t.Errorf("the report reads values or writes: %s %v", calls(), console.inputs)
+	}
+}
+
+// A missing value, or a static export, stops the create before the first value and the first write.
+func TestImportVercelCreatesNothingWhileBlocked(t *testing.T) {
+	calls := fakeVercel(t, vercelAnswers)
+	console := &fakeConsole{config: "export default {}", manifest: `{}`, project: "null"}
+	console.start(t)
+	values := filepath.Join(t.TempDir(), "values.env")
+	os.WriteFile(values, []byte("STRIPE_KEY=sk_live\n"), 0o600)
+	pulled := filepath.Join(t.TempDir(), "pulled.env")
+	os.WriteFile(pulled, []byte("STRIPE_KEY=\"[SENSITIVE]\"\n"), 0o600)
+	arguments := []string{"import", "vercel", "web", "--scope", "acme-vercel", "--team", "acme", "--create", "--production-env", values, "--preview-env"}
+
+	output, err := run(t, "", append(arguments, pulled)...)
+	if err == nil || strings.Contains(output, "STRIPE_KEY (production)") || !strings.Contains(output, "STRIPE_KEY (staging, preview)") {
+		t.Errorf("a missing preview value: %v\n%s", err, output)
+	}
+	console.config = `const config = { output: "export" }`
+	output, err = run(t, "", append(arguments, values)...)
+	if err == nil || !strings.Contains(output, "Refused        The Next.js config sets output: 'export'") {
+		t.Errorf("a static export: %v\n%s", err, output)
+	}
+	if strings.Contains(calls(), "/env/") || len(console.inputs) > 0 {
+		t.Errorf("a blocked import reads values or writes: %s %v", calls(), console.inputs)
+	}
+}
+
+func TestImportVercelCreates(t *testing.T) {
+	fakeVercel(t, vercelAnswers)
+	console := &fakeConsole{config: "export default {}", manifest: `{}`, project: "null"}
+	console.start(t)
+	production, preview := filepath.Join(t.TempDir(), "production.env"), filepath.Join(t.TempDir(), "preview.env")
+	os.WriteFile(production, []byte("export STRIPE_KEY='sk_live'\n"), 0o600)
+	os.WriteFile(preview, []byte("STRIPE_KEY=sk_test # test mode\n"), 0o600)
+	arguments := []string{"import", "vercel", "web", "--scope", "acme-vercel", "--team", "acme", "--create", "--production-env", production, "--preview-env", preview}
+
+	output, err := run(t, "", arguments...)
+	if err != nil || !strings.Contains(output, "/acme/shop/web/~/setup\n") || !strings.Contains(output, "Domain shop.example.com is not added: Another app holds shop.example.com") {
+		t.Fatalf("create: %v\n%s", err, output)
+	}
+	if strings.Contains(output, "sk_live") || strings.Contains(output, "production-key") {
+		t.Errorf("the output holds a value: %s", output)
+	}
+	input := console.inputs["projectCreate"][0].(map[string]any)
+	if input["slug"] != "shop" || input["teamId"] != "team-1" {
+		t.Errorf("project: %v", input)
+	}
+	var want map[string]any
+	json.Unmarshal([]byte(`{"slug":"web","previews":true,"mainLevel":"PROD",
+		"source":{"import":{"repository":"acme/Shop","branch":"main","rootDirectory":"apps/web"}},
+		"images":[{"name":"app","buildCommand":"pnpm build:web","buildArgs":[{"name":"NODE_VERSION","value":"24"}]}],
+		"variables":[
+			{"key":"API_URL","secret":false,"value":"https://api.example.com/\\${id}","note":"The shop API","target":{"levels":["PRODUCTION","STAGING","PREVIEW","DEVELOPMENT"]}},
+			{"key":"API_KEY","secret":true,"value":"production-key","target":{"levels":["PRODUCTION"]}},
+			{"key":"STRIPE_KEY","secret":true,"value":"sk_live","target":{"levels":["PRODUCTION"]}},
+			{"key":"STRIPE_KEY","secret":true,"value":"sk_test","target":{"levels":["STAGING","PREVIEW"]}},
+			{"key":"FLAG","secret":false,"value":"","target":{"levels":["STAGING","PREVIEW"],"branch":"beta"}},
+			{"key":"API_KEY","secret":true,"value":"shared-key","target":{"levels":["STAGING","PREVIEW"]}}]}`), &want)
+	if !reflect.DeepEqual(input["firstApp"], want) {
+		got, _ := json.MarshalIndent(input["firstApp"], "", "  ")
+		t.Errorf("app: %s", got)
+	}
+
+	// An existing project takes the app, and an existing app stays as it is.
+	console.project = `{"id":"project-1","apps":{"nodes":[]}}`
+	if _, err := run(t, "", arguments...); err != nil || len(console.inputs["appCreate"]) != 1 || console.inputs["appCreate"][0].(map[string]any)["projectId"] != "project-1" {
+		t.Errorf("an app of an existing project: %v %v", err, console.inputs["appCreate"])
+	}
+	console.project = `{"id":"project-1","apps":{"nodes":[{"slug":"web"}]}}`
+	output, err = run(t, "", arguments...)
+	if err != nil || !strings.Contains(output, "web exists: ") || len(console.inputs["appCreate"]) != 1 {
+		t.Errorf("an existing app: %v\n%s", err, output)
+	}
+}
+
+// An older Vercel CLI deploys the folder "api" for the command api, so the import stops before the first call.
+func TestImportVercelNeedsTheCommandAPI(t *testing.T) {
+	folder := t.TempDir()
+	os.WriteFile(filepath.Join(folder, "vercel"), []byte("#!/bin/sh\n[ \"$2\" = --help ] || touch "+folder+"/deployed\necho 'vercel deploy [project-path]'\n"), 0o755)
+	t.Setenv("PATH", folder+":/usr/bin:/bin")
+	t.Setenv("HOME", t.TempDir())
+	if _, err := run(t, "", "import", "vercel", "--scope", "acme-vercel", "--team", "acme"); err == nil || !strings.Contains(err.Error(), "newest Vercel CLI") {
+		t.Errorf("an older Vercel CLI: %v", err)
+	}
+	if _, err := os.Stat(folder + "/deployed"); err == nil {
+		t.Error("the import calls an older Vercel CLI")
+	}
+}

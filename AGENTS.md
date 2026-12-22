@@ -40,6 +40,7 @@ the recipe at `/platform/bin/` for hosted and manual images alike
 [`install.sh`](install.sh) installs its newest release. The CLI calls only the
 public GraphQL API of the console and the terminal service
 (deployyy-web `docs/adr/shell-access.md`, "The operator-gateway contract").
+[`deployyy import vercel`](cli/vercel.go) also starts the Vercel CLI, which holds the sign-in at Vercel.
 
 ```bash
 cd cli && gofmt -l . && go vet ./... && go test ./...

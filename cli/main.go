@@ -54,6 +54,7 @@ func rootCommand() *cobra.Command {
   deployyy logs <path>                          the log lines of an environment, or of each environment below a scope
   deployyy files upload|download|ls --project   the files of a project
   deployyy database import --environment        a database file into an environment
+  deployyy import vercel --scope --team         Vercel projects as apps
   deployyy graphql                              each other read and write of the API
 
 Variables:
@@ -65,7 +66,7 @@ Each command starts deployyy update in the background, at most one time each day
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	root.AddCommand(loginCommand(), logoutCommand(), graphqlCommand(), environmentsCommand(), shellCommand(), tunnelCommand(), logsCommand(), filesCommand(), databaseCommand(), updateCommand())
+	root.AddCommand(loginCommand(), logoutCommand(), graphqlCommand(), environmentsCommand(), shellCommand(), tunnelCommand(), logsCommand(), filesCommand(), databaseCommand(), importCommand(), updateCommand())
 	return root
 }
 

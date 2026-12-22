@@ -238,20 +238,32 @@ The command calls the Vercel CLI, which keeps the sign-in at Vercel: npm install
 				projects = slices.DeleteFunc(projects, func(one vercelProject) bool { return !slices.Contains(names, one.Name) })
 			}
 
-			imports := []*vercelImport{}
-			for _, project := range projects {
-				fmt.Fprintf(os.Stderr, "Reading %s\n", project.Name)
+			// Eight projects at a time: each read starts the Vercel CLI.
+			imports, failures := make([]*vercelImport, len(projects)), make([]error, len(projects))
+			turns := make(chan struct{}, 8)
+			var reads sync.WaitGroup
+			for index, project := range projects {
 				one := &vercelImport{project: project}
-				imports = append(imports, one)
-				if err := one.readVariables(ctx, scope, productionValues, previewValues); err != nil {
-					return err
-				}
-				if err := one.readDomains(ctx, scope); err != nil {
-					return err
-				}
-				if err := one.readCode(ctx, target.Team.ID); err != nil {
-					return err
-				}
+				imports[index] = one
+				reads.Go(func() {
+					turns <- struct{}{}
+					defer func() { <-turns }()
+					fmt.Fprintf(os.Stderr, "Reading %s\n", project.Name)
+					err := one.readVariables(ctx, scope, productionValues, previewValues)
+					if err == nil {
+						err = one.readDomains(ctx, scope)
+					}
+					if err == nil {
+						err = one.readCode(ctx, target.Team.ID)
+					}
+					if err != nil {
+						failures[index] = fmt.Errorf("%s: %w", project.Name, err)
+					}
+				})
+			}
+			reads.Wait()
+			if err := errors.Join(failures...); err != nil {
+				return err
 			}
 
 			blocked, taken := 0, map[string]string{}
@@ -474,6 +486,13 @@ func (one *vercelImport) readCode(ctx context.Context, teamID string) error {
 		return nil
 	}
 	code := read.Viewer.GitHubRepository
+	if code.Folder == nil {
+		one.refusal = "Branch " + branch + " of " + repository + " does not exist"
+		if root != "" {
+			one.refusal = "Folder " + root + " does not exist on branch " + branch + " of " + repository
+		}
+		return nil
+	}
 
 	for _, config := range []*blob{code.ConfigJS, code.ConfigMJS, code.ConfigTS, code.ConfigMTS} {
 		if config == nil {
@@ -611,14 +630,12 @@ func (one *vercelImport) readCode(ctx context.Context, teamID string) error {
 			}
 		}
 	}
-	if code.Folder != nil {
-		for _, entry := range code.Folder.Entries {
-			if entry.Name == "api" && project.Framework != "nextjs" {
-				one.notes = append(one.notes, "The folder api can hold Vercel Functions, which Deployyy does not run")
-			}
-			if entry.Name == "vercel.ts" {
-				one.notes = append(one.notes, "The import does not read vercel.ts: check its cron jobs, redirects and headers")
-			}
+	for _, entry := range code.Folder.Entries {
+		if entry.Name == "api" && project.Framework != "nextjs" {
+			one.notes = append(one.notes, "The folder api can hold Vercel Functions, which Deployyy does not run")
+		}
+		if entry.Name == "vercel.ts" {
+			one.notes = append(one.notes, "The import does not read vercel.ts: check its cron jobs, redirects and headers")
 		}
 	}
 	if project.SSOProtection != nil || project.PasswordProtection != nil {

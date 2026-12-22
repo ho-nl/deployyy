@@ -135,6 +135,8 @@ func (console *fakeConsole) start(t *testing.T) {
 			}}}})
 		case strings.Contains(request.Query, "appCreationOptions"):
 			io.WriteString(w, `{"data":{"node":{"appCreationOptions":{"recipe":{"name":"nextjs","displayName":"Next.js"},"images":[{"name":"app","traits":["NODE"],"staticOutput":false}],"processes":[{"name":"web","kind":"WEB","traits":["NODE"]}]}}}}`)
+		case strings.Contains(request.Query, "projects(filter"):
+			io.WriteString(w, `{"data":{"team":{"projects":{"nodes":[{"slug":"demos","displayName":"Demo shops"}]}}}}`)
 		case strings.Contains(request.Query, "project(team"):
 			io.WriteString(w, `{"data":{"project":`+console.project+`}}`)
 		case strings.Contains(request.Query, "team(slug"):
@@ -380,7 +382,8 @@ func TestImportVercelAsks(t *testing.T) {
 	steps := [][2]string{
 		{"between 1 and 2", "1"},                           // Acme: the teams stand in the order of their names.
 		{"between 0 and 1", "1"}, {"between 0 and 1", "0"}, // web, then the end of the list.
-		{"between 1 and 3", "1"}, // Type each value.
+		{"1. New project shop", "1"}, // New project shop.
+		{"between 1 and 3", "1"},     // Type each value.
 		{"STRIPE_KEY (production)", "sk_live"}, {"STRIPE_KEY (staging and preview)", ""}, {"TOKEN (branch test)", "token"},
 		{"between 1 and 3", "2"}, // Read a .env file.
 		{".env file of staging and preview", preview},
@@ -402,9 +405,19 @@ func TestImportVercelAsks(t *testing.T) {
 		}
 	}
 
-	output, err = converse(t, [][2]string{{"between 1 and 3", "3"}}, "import", "vercel", "web", "--team", "acme")
+	output, err = converse(t, [][2]string{{"1. New project shop", "1"}, {"between 1 and 3", "3"}}, "import", "vercel", "web", "--team", "acme")
 	if err == nil || len(console.inputs["projectCreate"]) != 1 {
 		t.Errorf("a skipped project: %v\n%s", err, output)
+	}
+
+	// The app joins an existing project, and the project keeps its name.
+	console.project = `{"id":"project-1","apps":{"nodes":[]}}`
+	output, err = converse(t, [][2]string{
+		{"2. Demo shops (demos)", "2"}, {"between 1 and 3", "1"}, {"STRIPE_KEY (production)", "a"}, {"STRIPE_KEY (staging and preview)", "b"}, {"TOKEN (branch test)", "c"},
+		{"between 1 and 3", "2"}, {"App of web", "front"}, {"between 1 and 3", "1"},
+	}, "import", "vercel", "web", "--team", "acme")
+	if err != nil || len(console.inputs["appCreate"]) != 1 || !strings.Contains(output, "/acme/demos/front/~/setup") {
+		t.Errorf("an existing project: %v\n%s", err, output)
 	}
 
 	// The project of the Git repository of the current folder is selected.
@@ -414,7 +427,7 @@ func TestImportVercelAsks(t *testing.T) {
 			t.Fatalf("%v %s", err, output)
 		}
 	}
-	output, err = converse(t, [][2]string{{"✓ web  acme/Shop  apps/web", "0"}, {"between 1 and 3", "3"}}, "import", "vercel", "--team", "acme")
+	output, err = converse(t, [][2]string{{"✓ web  acme/Shop  apps/web", "0"}, {"1. New project shop", "1"}, {"between 1 and 3", "3"}}, "import", "vercel", "--team", "acme")
 	if err == nil || !strings.Contains(output, "Missing values of web") {
 		t.Errorf("the project of the current repository: %v\n%s", err, output)
 	}

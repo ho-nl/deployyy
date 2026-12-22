@@ -224,7 +224,7 @@ Without a terminal, such as in a script or a pipe, the command prints that repor
 
 Vercel never returns a variable of the type Secret (Sensitive). A person types these values, or --production-env, --preview-env and --branch-env bring the values from a .env file. The command reads only the missing keys from the files.
 
-The import copies the variables and no database. Until the DNS record changes, two sites write to the same databases and services: a test on the new app, such as an order, is real. The import starts no cron job of Vercel.
+The import starts no cron job of Vercel.
 
 The system variables of Vercel, such as VERCEL_URL and VERCEL_ENV, do not exist on Deployyy. DEPLOYYY_URL and DEPLOYYY_ENV hold the address and the level.
 
@@ -535,17 +535,13 @@ The command calls the Vercel CLI, which keeps the sign-in at Vercel: npm install
 					return errors.New("Nothing is created: no project can be imported yet")
 				}
 				for !create {
-					lines, values := []string{}, false
+					lines := []string{}
 					for _, one := range ready {
 						branches := []string{}
 						for _, environment := range one.environments {
 							branches = append(branches, environment.branch)
 						}
 						lines = append(lines, team+"/"+one.projectSlug+"/"+one.slug+": "+strings.Join(branches, ", "))
-						values = values || len(one.variables) > 0
-					}
-					if values {
-						lines = append(lines, "", "The variables are copies: a test on a new app, such as an order, writes to the same databases as the site on Vercel.")
 					}
 					title, answer := fmt.Sprintf("Create %d apps", len(ready)), "cancel"
 					if len(ready) == 1 {

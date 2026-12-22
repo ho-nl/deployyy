@@ -290,6 +290,11 @@ func logoutCommand() *cobra.Command {
 	}
 }
 
+// The failure of a call without a valid sign-in.
+type signedOut string
+
+func (failure signedOut) Error() string { return string(failure) }
+
 // Sends a GraphQL document to the API as the signed-in person. The API answers a subscription with server-sent events. The caller closes the body.
 func send(ctx context.Context, document string, variables map[string]any) (*http.Response, error) {
 	origin := apiOrigin()
@@ -298,7 +303,7 @@ func send(ctx context.Context, document string, variables map[string]any) (*http
 		err := withAccounts(func(accounts map[string]*account) error {
 			saved := accounts[origin]
 			if saved == nil || saved.Token == nil {
-				return fmt.Errorf("Not signed in at %s. Run: deployyy login", origin)
+				return signedOut("Not signed in at " + origin + ". Run: deployyy login")
 			}
 			refresh := func() (*oauth2.Token, error) {
 				client := oauth2.Config{ClientID: saved.ClientID, Endpoint: oauth2.Endpoint{TokenURL: saved.TokenURL, AuthStyle: oauth2.AuthStyleInParams}}
@@ -319,7 +324,7 @@ func send(ctx context.Context, document string, variables map[string]any) (*http
 				}
 			}
 			if refused := new(oauth2.RetrieveError); errors.As(err, &refused) {
-				return fmt.Errorf("The sign-in at %s ended. Run: deployyy login", origin)
+				return signedOut("The sign-in at " + origin + " ended. Run: deployyy login")
 			}
 			if err != nil {
 				return err

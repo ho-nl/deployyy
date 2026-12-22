@@ -54,7 +54,7 @@ func rootCommand() *cobra.Command {
   deployyy logs <path>                          the log lines of an environment, or of each environment below a scope
   deployyy files upload|download|ls --project   the files of a project
   deployyy database import --environment        a database file into an environment
-  deployyy import vercel --scope --team         Vercel projects as apps
+  deployyy import vercel                        Vercel projects as apps
   deployyy graphql                              each other read and write of the API
 
 Variables:

@@ -609,7 +609,10 @@ func putParts(ctx context.Context, file *os.File, urls map[int]string, partSize 
 	slots := make(chan struct{}, parallelParts)
 	var wg sync.WaitGroup
 	for part, address := range urls {
-		if sent[part] {
+		mu.Lock()
+		done := sent[part]
+		mu.Unlock()
+		if done {
 			continue
 		}
 		wg.Add(1)

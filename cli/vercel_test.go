@@ -40,6 +40,7 @@ esac
 // fakeConsole answers the GraphQL calls of the import and keeps the inputs of the mutations.
 type fakeConsole struct {
 	config, manifest, project string
+	noFolder                  bool
 	inputs                    map[string][]any
 }
 
@@ -74,7 +75,12 @@ func (console *fakeConsole) start(t *testing.T) {
 				}
 				return map[string]string{"text": value}
 			}
+			folder := map[string]any{"entries": []any{}}
+			if console.noFolder {
+				folder = nil
+			}
 			json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"viewer": map[string]any{"githubRepository": map[string]any{
+				"folder":   folder,
 				"configTS": text(console.config), "package": text(console.manifest),
 				"vercel": text(`{"crons":[{"path":"/api/cron","schedule":"0 5 * * *"}],"redirects":[]}`),
 			}}}})
@@ -229,5 +235,15 @@ func TestImportVercelNeedsTheCommandAPI(t *testing.T) {
 	}
 	if _, err := os.Stat(folder + "/deployed"); err == nil {
 		t.Error("the import calls an older Vercel CLI")
+	}
+}
+
+func TestImportVercelRefusesAMissingFolder(t *testing.T) {
+	fakeVercel(t, vercelAnswers)
+	console := &fakeConsole{noFolder: true, project: "null"}
+	console.start(t)
+	report, err := run(t, "", "import", "vercel", "web", "--scope", "acme-vercel", "--team", "acme")
+	if err != nil || !strings.Contains(report, "Folder apps/web does not exist on branch main of acme/Shop") {
+		t.Fatalf("%v\n%s", err, report)
 	}
 }

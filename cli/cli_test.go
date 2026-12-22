@@ -610,7 +610,7 @@ func transferAPI(t *testing.T) (string, *map[string]any, *[]map[string]any) {
 		transfer := map[string]any{"id": "transfer-1", "status": map[string]any{"phase": "PENDING"}}
 		switch {
 		case strings.Contains(request.Query, "projects(filter"):
-			io.WriteString(w, `{"data":{"viewer":{"teams":{"nodes":[{"projects":{"nodes":[{"id":"project-1"}]}}]}}}}`)
+			io.WriteString(w, `{"data":{"viewer":{"teams":{"nodes":[{"projects":{"nodes":[{"id":"project-1","fileLocations":[{"folders":["storage/app/beeld"]}]}]}}]}}}}`)
 		case strings.Contains(request.Query, "fileTransferStart"):
 			started = request.Variables["input"].(map[string]any)
 			reply(map[string]any{"fileTransferStart": map[string]any{"transfer": transfer}})
@@ -655,6 +655,15 @@ func TestFilesUploadCopiesThroughATransfer(t *testing.T) {
 	report, _ := last["report"].(map[string]any)
 	if last["end"] != true || report["failedFiles"] != float64(1) || report["bytes"] != float64(2048) || fmt.Sprint(report["failed"]) != "[b/broken.jpg]" {
 		t.Errorf("the transfer ends with the report: %v", last)
+	}
+}
+
+// An upload to a path outside the folders of the location starts no transfer.
+func TestFilesUploadRefusesAPathOutsideTheFolders(t *testing.T) {
+	_, started, _ := transferAPI(t)
+	_, err := run(t, "", "files", "upload", t.TempDir(), "images:storage/app/beeldbank", "--project", "acme/shop")
+	if err == nil || err.Error() != "The location images holds the folders storage/app/beeld. The path storage/app/beeldbank is outside these folders" || *started != nil {
+		t.Fatalf("upload: %v, transfer %v", err, *started)
 	}
 }
 
@@ -708,7 +717,7 @@ func TestFilesUploadFromABucket(t *testing.T) {
 		reply := func(data any) { json.NewEncoder(w).Encode(map[string]any{"data": data}) }
 		switch {
 		case strings.Contains(request.Query, "projects(filter"):
-			io.WriteString(w, `{"data":{"viewer":{"teams":{"nodes":[{"projects":{"nodes":[{"id":"project-1"}]}}]}}}}`)
+			io.WriteString(w, `{"data":{"viewer":{"teams":{"nodes":[{"projects":{"nodes":[{"id":"project-1","fileLocations":[{"folders":[]}]}]}}]}}}}`)
 		case strings.Contains(request.Query, "fileTransferStart"):
 			started = request.Variables["input"].(map[string]any)
 			reply(map[string]any{"fileTransferStart": map[string]any{"transfer": map[string]any{"id": "transfer-1"}}})

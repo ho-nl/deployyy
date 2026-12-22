@@ -57,6 +57,21 @@ type fakeConsole struct {
 	inputs   map[string][]any
 }
 
+// checkVariables checks that each branch variable targets staging or preview alone, matching the operator rule.
+func checkVariables(t *testing.T, raw any) {
+	t.Helper()
+	list, _ := raw.([]any)
+	for _, item := range list {
+		variable, _ := item.(map[string]any)
+		target, _ := variable["target"].(map[string]any)
+		branch, _ := target["branch"].(string)
+		levels, _ := target["levels"].([]any)
+		if branch != "" && (len(levels) != 1 || (levels[0] != "STAGING" && levels[0] != "PREVIEW")) {
+			t.Errorf("variable %v on branch %q has targets %v; a branch applies to STAGING or PREVIEW alone", variable["key"], branch, levels)
+		}
+	}
+}
+
 func (console *fakeConsole) start(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("DEPLOYYY_TOKEN", "token")
@@ -79,8 +94,10 @@ func (console *fakeConsole) start(t *testing.T) {
 		}
 		switch {
 		case strings.Contains(request.Query, "projectCreate("):
+			checkVariables(t, request.Variables["input"].(map[string]any)["firstApp"].(map[string]any)["variables"])
 			mutation("projectCreate", `{"data":{"projectCreate":{"app":{"id":"app-1"}}}}`)
 		case strings.Contains(request.Query, "appCreate("):
+			checkVariables(t, request.Variables["input"].(map[string]any)["app"].(map[string]any)["variables"])
 			mutation("appCreate", `{"data":{"appCreate":{"app":{"id":"app-2"}}}}`)
 		case strings.Contains(request.Query, "appEnvironmentCreate("):
 			mutation("appEnvironmentCreate", `{"data":{"appEnvironmentCreate":{"app":{"id":"app-1"}}}}`)
@@ -161,6 +178,7 @@ var vercelAnswers = map[string]string{
 		{"id":"e2","key":"API_KEY","type":"encrypted","value":"ciphertext","target":["production"]},
 		{"id":"e3","key":"STRIPE_KEY","type":"sensitive","target":["production","preview"]},
 		{"id":"e4","key":"FLAG","type":"encrypted","target":"preview","gitBranch":"beta"},
+		{"id":"e9","key":"PREVIEW_FLAG","type":"encrypted","target":["preview"],"gitBranch":"feature/x"},
 		{"id":"e6","key":"TOKEN","type":"sensitive","target":[],"customEnvironmentIds":["env_1"]},
 		{"id":"e7","key":"MODE","type":"plain","target":[],"customEnvironmentIds":["env_1"]},
 		{"id":"e8","key":"OLD","type":"sensitive","target":["preview"],"gitBranch":"gone"},
@@ -182,6 +200,7 @@ var vercelAnswers = map[string]string{
 	"/v1/projects/prj_1/env/e1":              `{"type":"plain","value":"https://api.example.com/${id}"}`,
 	"/v1/projects/prj_1/env/e2":              `{"type":"encrypted","value":"production-key","decrypted":true}`,
 	"/v1/projects/prj_1/env/e4":              `{"type":"encrypted","value":"","decrypted":true}`,
+	"/v1/projects/prj_1/env/e9":              `{"type":"encrypted","value":"on","decrypted":true}`,
 	"/v1/env/s1":                             `{"type":"encrypted","value":"shared-key","decrypted":true}`,
 }
 
@@ -288,9 +307,10 @@ func TestImportVercelCreates(t *testing.T) {
 			{"key":"API_KEY","secret":true,"value":"production-key","target":{"levels":["PRODUCTION"]}},
 			{"key":"STRIPE_KEY","secret":true,"value":"sk_live","target":{"levels":["PRODUCTION"]}},
 			{"key":"STRIPE_KEY","secret":true,"value":"sk_test","target":{"levels":["STAGING","PREVIEW"]}},
-			{"key":"FLAG","secret":false,"value":"","target":{"levels":["STAGING","PREVIEW"],"branch":"beta"}},
-			{"key":"TOKEN","secret":true,"value":"token","target":{"levels":["STAGING","PREVIEW"],"branch":"test"}},
-			{"key":"MODE","secret":false,"value":"test","target":{"levels":["STAGING","PREVIEW"],"branch":"test"}},
+			{"key":"FLAG","secret":false,"value":"","target":{"levels":["STAGING"],"branch":"beta"}},
+			{"key":"PREVIEW_FLAG","secret":true,"value":"on","target":{"levels":["PREVIEW"],"branch":"feature/x"}},
+			{"key":"TOKEN","secret":true,"value":"token","target":{"levels":["STAGING"],"branch":"test"}},
+			{"key":"MODE","secret":false,"value":"test","target":{"levels":["STAGING"],"branch":"test"}},
 			{"key":"API_KEY","secret":true,"value":"shared-key","target":{"levels":["STAGING","PREVIEW"]}}]}`), &want)
 	if !reflect.DeepEqual(input["firstApp"], want) {
 		got, _ := json.MarshalIndent(input["firstApp"], "", "  ")

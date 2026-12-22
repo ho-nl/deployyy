@@ -90,10 +90,6 @@ type vercelImport struct {
 	project vercelProject
 	// The environments of the app, production first.
 	environments []*importedEnvironment
-	// The branches that can be production, when the live site of Vercel comes from another branch than the settings name.
-	choices []*importedEnvironment
-	// A person picked the production branch.
-	picked bool
 	// The slugs of the project and the app on Deployyy.
 	projectSlug, slug string
 	app               map[string]any
@@ -219,7 +215,7 @@ Without a terminal, such as in a script or a pipe, the command prints that repor
 
   repository      A GitHub repository. The Deployyy GitHub App needs access to the repository.
   project, app    The project has the name of the repository, or --project. The app has the name of the Vercel project. Vercel projects of one repository become apps of one project. An app that exists stays as it is.
-  production      The production branch of Vercel. When that branch does not hold the root directory: the branch of the live site, else the default branch on GitHub. In a terminal, the command asks for the branch when the live site comes from another branch.
+  production      The branch of the live site on Vercel. When that branch is gone or lacks the root directory: the production branch of the settings, else the default branch on GitHub.
   staging         Each branch with a domain of its own, and each custom environment of one branch.
   previews        Each open pull request.
   build           The install command, the build command, the root directory, the output directory and the Node.js version that production runs on Vercel.
@@ -228,7 +224,7 @@ Without a terminal, such as in a script or a pipe, the command prints that repor
 
 Vercel never returns a variable of the type Secret (Sensitive). A person types these values, or --production-env, --preview-env and --branch-env bring the values from a .env file. The command reads only the missing keys from the files.
 
-The new app runs with the production values while the site is live on Vercel: both use the same databases and services. The import starts no cron job of Vercel.
+The import starts no cron job of Vercel.
 
 The system variables of Vercel, such as VERCEL_URL and VERCEL_ENV, do not exist on Deployyy. DEPLOYYY_URL and DEPLOYYY_ENV hold the address and the level.
 
@@ -478,8 +474,8 @@ The command calls the Vercel CLI, which keeps the sign-in at Vercel: npm install
 			imports, failures := make([]*vercelImport, len(projects)), make([]error, len(projects))
 			turns := make(chan struct{}, 8)
 			var reads sync.WaitGroup
-			read := func(index int, project vercelProject, picked bool) {
-				one := &vercelImport{project: project, picked: picked}
+			for index, project := range projects {
+				one := &vercelImport{project: project}
 				imports[index] = one
 				reads.Go(func() {
 					turns <- struct{}{}
@@ -497,39 +493,10 @@ The command calls the Vercel CLI, which keeps the sign-in at Vercel: npm install
 					}
 				})
 			}
-			for index, project := range projects {
-				read(index, project, false)
-			}
 			reads.Wait()
 			if err := errors.Join(failures...); err != nil {
 				return err
 			}
-			if interactive {
-				for index, one := range imports {
-					if len(one.choices) == 0 {
-						continue
-					}
-					project, options, branch := one.project, []huh.Option[string]{}, one.environments[0].branch
-					for _, choice := range one.choices {
-						label := choice.label()
-						if choice.branch == project.Targets.Production.Meta.GithubCommitRef {
-							label += ", live on Vercel"
-						}
-						options = append(options, huh.NewOption(label, choice.branch))
-					}
-					if err := ask(huh.NewSelect[string]().Title("Production branch of " + project.Name).Options(options...).Value(&branch)); err != nil {
-						return err
-					}
-					link := *project.Link
-					link.ProductionBranch, project.Link = branch, &link
-					read(index, project, true)
-				}
-				reads.Wait()
-				if err := errors.Join(failures...); err != nil {
-					return err
-				}
-			}
-
 			blocked, taken := 0, map[string]string{}
 			for _, one := range imports {
 				if one.project.Link != nil {
@@ -568,17 +535,13 @@ The command calls the Vercel CLI, which keeps the sign-in at Vercel: npm install
 					return errors.New("Nothing is created: no project can be imported yet")
 				}
 				for !create {
-					lines, values := []string{}, false
+					lines := []string{}
 					for _, one := range ready {
 						branches := []string{}
 						for _, environment := range one.environments {
 							branches = append(branches, environment.branch)
 						}
 						lines = append(lines, team+"/"+one.projectSlug+"/"+one.slug+": "+strings.Join(branches, ", "))
-						values = values || len(one.variables) > 0
-					}
-					if values {
-						lines = append(lines, "", "The new apps use the same databases and services as the sites on Vercel.")
 					}
 					title, answer := fmt.Sprintf("Create %d apps", len(ready)), "cancel"
 					if len(ready) == 1 {
@@ -1006,24 +969,22 @@ func (one *vercelImport) placeEnvironments(ctx context.Context, repository, root
 		}
 		return "Folder " + root + " does not exist on branch " + branch + " of " + repository
 	}
-	production := found[configured]
-	for _, branch := range []string{live, fallback} {
-		if production == nil && found[branch] != nil {
+	// Visitors see the live branch, also when the settings of Vercel name another branch.
+	var production *importedEnvironment
+	for _, branch := range []string{live, configured, fallback} {
+		if production == nil {
 			production = found[branch]
-			one.notes = append(one.notes, where(configured)+": production follows "+branch)
 		}
 	}
-	if production == nil {
+	switch {
+	case production == nil:
 		one.refusal = where(configured)
 		return "", nil
-	}
-	if !one.picked && production.branch == configured && live != "" && live != configured {
-		if found[live] == nil {
-			one.notes = append(one.notes, "The live site on Vercel comes from branch "+live+", which is gone or lacks the root directory: production follows "+configured)
-		} else {
-			one.choices = []*importedEnvironment{production, found[live]}
-			one.notes = append(one.notes, "The live site on Vercel comes from branch "+live+": production follows "+configured)
-		}
+	case production.branch == configured:
+	case production.branch == live:
+		one.notes = append(one.notes, "The settings of Vercel name branch "+configured+", and the live site comes from "+live+": production follows "+live)
+	default:
+		one.notes = append(one.notes, where(configured)+": production follows "+production.branch)
 	}
 	// The branch of production can also have a domain of its own on Vercel.
 	placed := []*importedEnvironment{production}

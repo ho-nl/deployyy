@@ -68,6 +68,9 @@ if (!fs.existsSync(path.join(root, STORE))) {
 }
 
 // The Node.js runtime imports the store by its absolute path: the image runs in the directory of the build.
+// The file tracer of Next.js evaluates a plain path, then adds each file of `.next` that the store can read to the
+// standalone server. Next.js 14 and 15 remove some of these files before the copy, and the build stops.
+const importStore = `import(/* webpackIgnore: true */ /* turbopackIgnore: true */ JSON.parse(${JSON.stringify(JSON.stringify(path.join(root, STORE)))}))`
 fs.writeFileSync(
   path.join(root, HANDLER),
   `// GENERATED AT BUILD TIME by the deployyy platform build (inject-next-config.mjs).
@@ -76,7 +79,7 @@ export default class CacheHandler {
   #store
   constructor(ctx) {
     if (process.env.NEXT_RUNTIME === 'edge') return
-    this.#store = (Store ??= import(/* webpackIgnore: true */ /* turbopackIgnore: true */ ${JSON.stringify(path.join(root, STORE))}).then((m) => m.default)).then((S) => new S(ctx))
+    this.#store = (Store ??= ${importStore}.then((m) => m.default)).then((S) => new S(ctx))
   }
   async get(...args) {
     return this.#store ? (await this.#store).get(...args) : null
@@ -97,7 +100,7 @@ fs.writeFileSync(
 let store
 const call = async (name, fallback, args) => {
   if (process.env.NEXT_RUNTIME === 'edge') return fallback
-  store ??= import(/* webpackIgnore: true */ /* turbopackIgnore: true */ ${JSON.stringify(path.join(root, STORE))}).then((m) => m.useCache)
+  store ??= ${importStore}.then((m) => m.useCache)
   return (await store)[name](...args)
 }
 export default {

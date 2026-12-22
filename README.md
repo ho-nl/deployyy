@@ -430,7 +430,8 @@ Requirements:
   set in the project settings. A release serves traffic only after its health
   path returns 200. The build logs a warning when `/api/health` is missing.
 - Node 20, 22 or 24, from `.nvmrc`, `.node-version` or `engines.node`.
-  Default: 22. The package manager follows your lockfile: npm, Yarn or pnpm.
+  Default: 22. The build argument `NODE_VERSION` of the app sets another
+  version, such as 26. The package manager follows your lockfile: npm, Yarn or pnpm.
 
 An app in a folder of a pnpm, Yarn or npm workspace, such as `apps/web`, sets
 that folder as its root directory. The build installs at the root of the

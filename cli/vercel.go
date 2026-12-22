@@ -1047,9 +1047,27 @@ func (one *vercelImport) placeEnvironments(ctx context.Context, repository, root
 		}
 	}
 	one.environments = placed
+	staging := func(branch string) bool {
+		return slices.ContainsFunc(placed[1:], func(environment *importedEnvironment) bool { return environment.branch == branch })
+	}
+	// A branch variable reaches one level on Deployyy: staging for a lasting branch environment, else preview.
+	narrow := func(variables []importedVariable) {
+		for index := range variables {
+			if variables[index].GitBranch == "" {
+				continue
+			}
+			if staging(variables[index].GitBranch) {
+				variables[index].levels = []string{"STAGING"}
+			} else {
+				variables[index].levels = []string{"PREVIEW"}
+			}
+		}
+	}
+	narrow(one.variables)
+	narrow(one.missing)
 	// A missing value of a branch without a lasting environment stops no import.
 	one.missing = slices.DeleteFunc(one.missing, func(variable importedVariable) bool {
-		if variable.GitBranch == "" || slices.ContainsFunc(placed[1:], func(environment *importedEnvironment) bool { return environment.branch == variable.GitBranch }) {
+		if variable.GitBranch == "" || staging(variable.GitBranch) {
 			return false
 		}
 		one.notes = append(one.notes, fmt.Sprintf("%s of branch %s is a Secret: add the value after the import", variable.Key, variable.GitBranch))

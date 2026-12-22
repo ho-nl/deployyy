@@ -1,0 +1,772 @@
+package main
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"os"
+	"os/exec"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/spf13/cobra"
+)
+
+// A project as GET /v10/projects of the Vercel API lists it.
+type vercelProject struct {
+	ID, Name                                                                             string
+	Framework, BuildCommand, InstallCommand, OutputDirectory, RootDirectory, NodeVersion string
+	CommandForIgnoringBuildStep                                                          string
+	SSOProtection, PasswordProtection                                                    any
+	Link                                                                                 *struct{ Type, Org, Repo, ProductionBranch string }
+}
+
+// A variable of a project (/v10/projects/{id}/env), or a variable that several projects of a team share (/v1/env).
+type vercelVariable struct {
+	ID, Key, Type, Visibility, Value, GitBranch, Comment string
+	Target                                               vercelTargets
+	CustomEnvironmentIDs                                 []string
+	Decrypted                                            bool
+	ContentHint                                          *struct{ Type string }
+	EdgeConfigID                                         string
+}
+
+// The API answers one target as a string.
+type vercelTargets []string
+
+func (targets *vercelTargets) UnmarshalJSON(body []byte) error {
+	var one string
+	if json.Unmarshal(body, &one) == nil {
+		*targets = vercelTargets{one}
+		return nil
+	}
+	return json.Unmarshal(body, (*[]string)(targets))
+}
+
+// One value of the new app.
+type importedVariable struct {
+	vercelVariable
+	// The address of the readable value at the Vercel API. Empty for a Secret, which Vercel never returns.
+	address string
+	levels  []string
+}
+
+// What the import makes of one Vercel project.
+type vercelImport struct {
+	project vercelProject
+	// The slugs of the project and the app on Deployyy.
+	projectSlug, slug string
+	app               map[string]any
+	recipe            string
+	variables         []importedVariable
+	// The variables without a readable value, one per level that needs a value.
+	missing []importedVariable
+	domains []string
+	// What a person must know or do.
+	notes []string
+	// Why the import cannot create the app.
+	refusal string
+}
+
+// The build output of a framework that Vercel serves as static files when the project names no output directory.
+var staticOutputs = map[string]string{
+	"create-react-app": "build", "docusaurus": "build", "docusaurus-2": "build", "eleventy": "_site", "gatsby": "public",
+	"parcel": "dist", "preact": "build", "vite": "dist", "vue": "dist",
+}
+
+// The packages of a server that runs on Vercel only, and the change that the code needs.
+var vercelPackages = map[string]string{
+	"@astrojs/vercel":          "@astrojs/node",
+	"@sveltejs/adapter-auto":   "@sveltejs/adapter-node",
+	"@sveltejs/adapter-vercel": "@sveltejs/adapter-node",
+	"@vercel/react-router":     "@react-router/node",
+	"@vercel/remix":            "@remix-run/node",
+}
+
+var levelNames = map[string]string{"PRODUCTION": "production", "STAGING": "staging", "PREVIEW": "preview", "DEVELOPMENT": "development"}
+
+var (
+	staticExport    = regexp.MustCompile(`\boutput\s*:\s*['"\x60]export['"\x60]`)
+	ownCacheHandler = regexp.MustCompile(`\bcacheHandlers?\s*:`)
+	notInSlug       = regexp.MustCompile(`[^a-z0-9]+`)
+	dotEnvLine      = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?([A-Za-z_][\w.-]*)[ \t]*=[ \t]*("(?:\\[\s\S]|[^"\\])*"|'[^']*'|[^\r\n]*)`)
+)
+
+// vercelAPI reads one address of the Vercel API through the Vercel CLI, so the token of the person stays in that CLI.
+func vercelAPI[Answer any](ctx context.Context, scope, address string) (Answer, error) {
+	var answer Answer
+	command := exec.CommandContext(ctx, "vercel", "api", address, "--scope", scope, "--raw")
+	var failure bytes.Buffer
+	command.Stderr = &failure
+	body, err := command.Output()
+	var refused struct {
+		Error   *struct{ Message string }
+		Status  string
+		Message string
+	}
+	_ = json.Unmarshal(body, &refused)
+	switch {
+	case refused.Error != nil:
+		return answer, fmt.Errorf("Vercel refused %s: %s", address, refused.Error.Message)
+	case refused.Status == "action_required":
+		return answer, fmt.Errorf("Vercel refused %s: %s", address, refused.Message)
+	case err != nil:
+		return answer, fmt.Errorf("vercel api %s failed: %w\n%s", address, err, strings.TrimSpace(failure.String()))
+	}
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return answer, fmt.Errorf("vercel api %s answered without the expected JSON: %w", address, err)
+	}
+	return answer, nil
+}
+
+func slugOf(name string, limit int) string {
+	slug := strings.Trim(notInSlug.ReplaceAllString(strings.ToLower(name), "-"), "-")
+	return strings.Trim(slug[:min(len(slug), max(limit, 0))], "-")
+}
+
+// readDotEnv returns the values of a .env file. A key without a value and the placeholder of vercel env pull for a Secret are no value.
+func readDotEnv(file string) (map[string]string, error) {
+	values := map[string]string{}
+	if file == "" {
+		return values, nil
+	}
+	body, err := os.ReadFile(file)
+	if err != nil {
+		return nil, err
+	}
+	for _, match := range dotEnvLine.FindAllStringSubmatch(string(body), -1) {
+		value := match[2]
+		switch {
+		case strings.HasPrefix(value, `"`) && len(value) > 1:
+			value = strings.NewReplacer(`\n`, "\n", `\r`, "\r", `\"`, `"`, `\\`, `\`).Replace(value[1 : len(value)-1])
+		case strings.HasPrefix(value, "'") && len(value) > 1:
+			value = value[1 : len(value)-1]
+		default:
+			value, _, _ = strings.Cut(value, " #")
+			value = strings.TrimSpace(value)
+		}
+		if value != "" && value != "[SENSITIVE]" {
+			values[match[1]] = value
+		}
+	}
+	return values, nil
+}
+
+func importCommand() *cobra.Command {
+	parent := &cobra.Command{Use: "import", Short: "Import projects of another host", Long: "Imports projects of another host as apps."}
+	var scope, team, projectSlug, productionFile, previewFile string
+	var create bool
+	vercel := &cobra.Command{
+		Use:   "vercel [<vercel project>...]",
+		Short: "Import Vercel projects",
+		Long: `Reads the projects of a Vercel team and prints for each project what the new app gets, which values are missing and what stays at Vercel. Without a project name, the report lists each project of the Vercel team. The report writes nothing and reads no value of a variable.
+
+With --create, the command creates one app for each named project. An import with a refusal or a missing value creates nothing.
+
+  repository      A GitHub repository. The Deployyy GitHub App needs access to the repository.
+  project, app    The project has the name of the repository, or --project. The app has the name of the Vercel project. Vercel projects of one repository become apps of one project. An app that exists stays as it is.
+  build           The install command, the build command, the root directory, the output directory and the Node.js version.
+  variables       Production values reach production. Preview values reach staging and previews. Development values reach development. A value of a Git branch reaches that branch. Variables that Vercel projects share are included. Each value is a secret, except a value of the Vercel type "plain".
+  domains         The app gets each production domain. The site stays on Vercel until the DNS record of the domain changes: the Domains section of the app settings lists each record. The address on deployyy.app stays the primary domain.
+
+Vercel never returns a variable of the type Secret (Sensitive). --production-env and --preview-env bring these values from a .env file. The command reads only the missing keys from the files.
+
+The new app runs with the production values while the site is live on Vercel: both use the same databases and services. The import starts no cron job of Vercel.
+
+The system variables of Vercel, such as VERCEL_URL and VERCEL_ENV, do not exist on Deployyy. DEPLOYYY_URL and DEPLOYYY_ENV hold the address and the level.
+
+The command calls the Vercel CLI, which keeps the sign-in at Vercel: npm install --global vercel@latest, then vercel login.`,
+		Example: `  deployyy import vercel --scope acme-vercel --team acme
+  deployyy import vercel web docs --scope acme-vercel --team acme
+  deployyy import vercel web --scope acme-vercel --team acme --create --production-env production.env --preview-env preview.env`,
+		RunE: func(command *cobra.Command, names []string) error {
+			ctx := command.Context()
+			if create && len(names) == 0 {
+				return errors.New("--create needs the name of each Vercel project to import")
+			}
+			// An older Vercel CLI has no command api, and deploys the folder "api" instead.
+			if help, _ := exec.CommandContext(ctx, "vercel", "api", "--help").CombinedOutput(); !strings.Contains(string(help), "vercel api [endpoint]") {
+				return errors.New("The import needs the newest Vercel CLI. Run: npm install --global vercel@latest")
+			}
+			productionValues, err := readDotEnv(productionFile)
+			if err != nil {
+				return err
+			}
+			previewValues, err := readDotEnv(previewFile)
+			if err != nil {
+				return err
+			}
+
+			target, err := query[struct {
+				Team *struct{ ID string }
+			}](ctx, `query ($team: String!) { team(slug: $team) { id } }`, map[string]any{"team": team})
+			if err != nil {
+				return err
+			}
+			if target.Team == nil {
+				return fmt.Errorf("No team %s", team)
+			}
+
+			projects := []vercelProject{}
+			for from := ""; ; {
+				listed, err := vercelAPI[struct {
+					Projects   []vercelProject
+					Pagination struct{ Next json.Number }
+				}](ctx, scope, "/v10/projects?limit=100"+from)
+				if err != nil {
+					return err
+				}
+				projects = append(projects, listed.Projects...)
+				if listed.Pagination.Next == "" {
+					break
+				}
+				from = "&from=" + listed.Pagination.Next.String()
+			}
+			for _, name := range names {
+				if !slices.ContainsFunc(projects, func(one vercelProject) bool { return one.Name == name }) {
+					return fmt.Errorf("Vercel team %s has no project %s", scope, name)
+				}
+			}
+			if len(names) > 0 {
+				projects = slices.DeleteFunc(projects, func(one vercelProject) bool { return !slices.Contains(names, one.Name) })
+			}
+
+			imports := []*vercelImport{}
+			for _, project := range projects {
+				fmt.Fprintf(os.Stderr, "Reading %s\n", project.Name)
+				one := &vercelImport{project: project}
+				imports = append(imports, one)
+				if err := one.readVariables(ctx, scope, productionValues, previewValues); err != nil {
+					return err
+				}
+				if err := one.readDomains(ctx, scope); err != nil {
+					return err
+				}
+				if err := one.readCode(ctx, target.Team.ID); err != nil {
+					return err
+				}
+			}
+
+			blocked, taken := 0, map[string]string{}
+			for _, one := range imports {
+				if one.project.Link != nil {
+					one.projectSlug = cmp.Or(projectSlug, slugOf(one.project.Link.Repo, 38))
+					// <app>-<project> is the address of the app: 40 characters at most.
+					one.slug = slugOf(one.project.Name, 39-len(one.projectSlug))
+				}
+				if one.refusal == "" {
+					path := one.projectSlug + "/" + one.slug
+					if one.slug == "" {
+						one.refusal = "The project name " + one.projectSlug + " leaves no room for the name of the app. Name a shorter project with --project"
+					} else if taken[path] != "" {
+						one.refusal = "Vercel project " + taken[path] + " has the same app name " + path + ". Import one of the two with --project"
+					}
+					taken[path] = one.project.Name
+				}
+				one.print(team)
+				if one.refusal != "" || len(one.missing) > 0 {
+					blocked++
+				}
+			}
+			if !create {
+				return nil
+			}
+			if blocked > 0 {
+				return fmt.Errorf("Nothing is created: %d of %d projects cannot be imported yet", blocked, len(imports))
+			}
+
+			// Each value is read before the first write.
+			for _, one := range imports {
+				if err := one.readValues(ctx, scope); err != nil {
+					return err
+				}
+			}
+			for _, one := range imports {
+				if err := one.create(ctx, team, target.Team.ID); err != nil {
+					return fmt.Errorf("%s: %w", one.project.Name, err)
+				}
+			}
+			return nil
+		},
+	}
+	vercel.Flags().StringVar(&scope, "scope", "", "the slug of the Vercel team")
+	vercel.Flags().StringVar(&team, "team", "", "the team on Deployyy")
+	vercel.Flags().BoolVar(&create, "create", false, "create the apps")
+	vercel.Flags().StringVar(&projectSlug, "project", "", "the slug of a new or existing project for the apps (default: the name of the repository)")
+	vercel.Flags().StringVar(&productionFile, "production-env", "", "a .env file with the missing values of production")
+	vercel.Flags().StringVar(&previewFile, "preview-env", "", "a .env file with the missing values of staging and previews")
+	_ = vercel.MarkFlagRequired("scope")
+	_ = vercel.MarkFlagRequired("team")
+	parent.AddCommand(vercel)
+	return parent
+}
+
+// readVariables lists the variables of the project and the shared variables that reach the project, without the values.
+func (one *vercelImport) readVariables(ctx context.Context, scope string, production, preview map[string]string) error {
+	own, err := vercelAPI[struct{ Envs []vercelVariable }](ctx, scope, "/v10/projects/"+one.project.ID+"/env")
+	if err != nil {
+		return err
+	}
+	shared, err := vercelAPI[struct {
+		Data       []vercelVariable
+		Pagination struct{ Next json.Number }
+	}](ctx, scope, "/v1/env?projectId="+one.project.ID)
+	if err != nil {
+		return err
+	}
+	if shared.Pagination.Next != "" {
+		return fmt.Errorf("Project %s has more than one page of shared variables", one.project.Name)
+	}
+	// The levels that a variable of the project covers for each key: the shared variable of that key does not reach them.
+	covered := map[string][]string{}
+	custom, atVercel := []string{}, []string{}
+	add := func(variable vercelVariable, address string) {
+		if variable.Type == "system" {
+			return
+		}
+		if len(variable.CustomEnvironmentIDs) > 0 {
+			custom = append(custom, variable.Key)
+		}
+		if variable.EdgeConfigID != "" || variable.ContentHint != nil && strings.HasPrefix(variable.ContentHint.Type, "blob-") {
+			atVercel = append(atVercel, variable.Key)
+		}
+		levels := []string{}
+		for _, target := range variable.Target {
+			levels = append(levels, map[string][]string{"production": {"PRODUCTION"}, "preview": {"STAGING", "PREVIEW"}, "development": {"DEVELOPMENT"}}[target]...)
+		}
+		if variable.GitBranch != "" {
+			levels = slices.DeleteFunc(levels, func(level string) bool { return level != "STAGING" && level != "PREVIEW" })
+		} else {
+			levels = slices.DeleteFunc(levels, func(level string) bool { return slices.Contains(covered[variable.Key], level) })
+			covered[variable.Key] = append(covered[variable.Key], levels...)
+		}
+		if len(levels) == 0 {
+			return
+		}
+		if variable.Type != "sensitive" && variable.Type != "secret" && variable.Visibility != "secret" {
+			one.variables = append(one.variables, importedVariable{variable, address, levels})
+			return
+		}
+		// A Secret: each group of levels takes the value of its own file.
+		for _, group := range []struct {
+			levels []string
+			values map[string]string
+		}{{[]string{"PRODUCTION"}, production}, {[]string{"STAGING", "PREVIEW"}, preview}, {[]string{"DEVELOPMENT"}, nil}} {
+			reached := slices.DeleteFunc(slices.Clone(levels), func(level string) bool { return !slices.Contains(group.levels, level) })
+			if len(reached) == 0 {
+				continue
+			}
+			filled := importedVariable{variable, "", reached}
+			switch {
+			case variable.GitBranch != "":
+				one.notes = append(one.notes, fmt.Sprintf("%s of branch %s is a Secret: add the value after the import", variable.Key, variable.GitBranch))
+			case group.values == nil:
+				one.notes = append(one.notes, fmt.Sprintf("%s of development is a Secret: add the value after the import", variable.Key))
+			case group.values[variable.Key] == "":
+				one.missing = append(one.missing, filled)
+			default:
+				filled.Value = group.values[variable.Key]
+				one.variables = append(one.variables, filled)
+			}
+		}
+	}
+	for _, variable := range own.Envs {
+		add(variable, "/v1/projects/"+one.project.ID+"/env/"+variable.ID)
+	}
+	for _, variable := range shared.Data {
+		add(variable, "/v1/env/"+variable.ID)
+	}
+	if len(custom) > 0 {
+		one.notes = append(one.notes, "The values of custom environments are not imported: "+strings.Join(custom, ", "))
+	}
+	if len(atVercel) > 0 {
+		one.notes = append(one.notes, "The data of Vercel Blob and Edge Config stays at Vercel, and the app keeps reading that data: "+strings.Join(atVercel, ", "))
+	}
+	return nil
+}
+
+// readDomains lists the production domains of the project.
+func (one *vercelImport) readDomains(ctx context.Context, scope string) error {
+	for until := ""; ; {
+		listed, err := vercelAPI[struct {
+			Domains []struct {
+				Name, Redirect, GitBranch, CustomEnvironmentID string
+				Verified                                       bool
+			}
+			Pagination struct{ Next json.Number }
+		}](ctx, scope, "/v9/projects/"+one.project.ID+"/domains?limit=100"+until)
+		if err != nil {
+			return err
+		}
+		for _, domain := range listed.Domains {
+			switch {
+			case strings.HasSuffix(domain.Name, ".vercel.app"):
+			case domain.Redirect != "":
+				one.notes = append(one.notes, fmt.Sprintf("Domain %s redirects to %s: add the redirect after the import", domain.Name, domain.Redirect))
+			case domain.GitBranch != "" || domain.CustomEnvironmentID != "":
+				one.notes = append(one.notes, fmt.Sprintf("Domain %s belongs to %s: add the domain after the import", domain.Name, cmp.Or(domain.GitBranch, "a custom environment")))
+			case !domain.Verified:
+				one.notes = append(one.notes, fmt.Sprintf("Domain %s is not verified at Vercel and is not imported", domain.Name))
+			default:
+				one.domains = append(one.domains, domain.Name)
+			}
+		}
+		if listed.Pagination.Next == "" {
+			return nil
+		}
+		until = "&until=" + listed.Pagination.Next.String()
+	}
+}
+
+// readCode reads the recipe of the repository and the files that decide what Deployyy runs, and fills the app.
+func (one *vercelImport) readCode(ctx context.Context, teamID string) error {
+	project := one.project
+	if project.Link == nil {
+		one.refusal = "The Vercel project has no Git repository"
+		return nil
+	}
+	if !strings.HasPrefix(project.Link.Type, "github") || project.Link.Type == "github-custom-host" {
+		one.refusal = "Deployyy imports from GitHub. The code of the project is at " + project.Link.Type
+		return nil
+	}
+	repository, branch, root := project.Link.Org+"/"+project.Link.Repo, cmp.Or(project.Link.ProductionBranch, "main"), strings.Trim(strings.TrimPrefix(project.RootDirectory, "./"), "/")
+	source := map[string]any{"import": map[string]any{"repository": repository, "branch": branch, "rootDirectory": root}}
+	at := func(file string) string {
+		if root == "" {
+			return branch + ":" + file
+		}
+		return strings.TrimSuffix(branch+":"+root+"/"+file, "/")
+	}
+	type blob struct{ Text string }
+	read, err := query[struct {
+		Viewer *struct {
+			GitHubRepository *struct {
+				Folder                                                    *struct{ Entries []struct{ Name string } }
+				Package, Vercel, ConfigJS, ConfigMJS, ConfigTS, ConfigMTS *blob
+			}
+		}
+	}](ctx, `query ($repository: String!, $folder: String!, $package: String!, $vercel: String!, $js: String!, $mjs: String!, $ts: String!, $mts: String!) {
+  viewer {
+    githubRepository(nameWithOwner: $repository) {
+      folder: object(expression: $folder) { ... on GitHub_Tree { entries { name } } }
+      package: object(expression: $package) { ... on GitHub_Blob { text } }
+      vercel: object(expression: $vercel) { ... on GitHub_Blob { text } }
+      configJS: object(expression: $js) { ... on GitHub_Blob { text } }
+      configMJS: object(expression: $mjs) { ... on GitHub_Blob { text } }
+      configTS: object(expression: $ts) { ... on GitHub_Blob { text } }
+      configMTS: object(expression: $mts) { ... on GitHub_Blob { text } }
+    }
+  }
+}`, map[string]any{"repository": repository, "folder": at(""), "package": at("package.json"), "vercel": at("vercel.json"), "js": at("next.config.js"), "mjs": at("next.config.mjs"), "ts": at("next.config.ts"), "mts": at("next.config.mts")})
+	if err != nil {
+		one.refusal = "The code of " + repository + " is not readable: " + err.Error()
+		return nil
+	}
+	if read.Viewer == nil || read.Viewer.GitHubRepository == nil {
+		one.refusal = "Deployyy has no access to " + repository + ". Connect GitHub in the account settings and install https://github.com/apps/deployyy-platform/installations/new"
+		return nil
+	}
+	code := read.Viewer.GitHubRepository
+
+	for _, config := range []*blob{code.ConfigJS, code.ConfigMJS, code.ConfigTS, code.ConfigMTS} {
+		if config == nil {
+			continue
+		}
+		if staticExport.MatchString(config.Text) {
+			one.refusal = "The Next.js config sets output: 'export'. Deployyy runs Next.js as a server. Remove output: 'export'"
+			return nil
+		}
+		if ownCacheHandler.MatchString(config.Text) {
+			one.notes = append(one.notes, "The Next.js config sets its own cache handler: the shared page cache of Deployyy is not used")
+		}
+	}
+
+	options, err := query[struct {
+		Node *struct {
+			AppCreationOptions *struct {
+				Recipe struct{ Name, DisplayName string }
+				Images []struct {
+					Name         string
+					Traits       []string
+					StaticOutput bool
+				}
+				Processes []struct {
+					Name, Kind string
+					Traits     []string
+				}
+			}
+		}
+	}](ctx, `query ($team: ID!, $source: AppSourceInput!) {
+  node(id: $team) {
+    ... on Team {
+      appCreationOptions(source: $source) {
+        recipe { name displayName }
+        images { name traits staticOutput }
+        processes { name kind traits }
+      }
+    }
+  }
+}`, map[string]any{"team": teamID, "source": source})
+	if err != nil {
+		one.refusal = err.Error()
+		return nil
+	}
+	if options.Node == nil || options.Node.AppCreationOptions == nil {
+		one.refusal = "No recipe runs the code in " + repository
+		return nil
+	}
+	one.recipe = options.Node.AppCreationOptions.Recipe.DisplayName
+
+	var manifest struct {
+		Dependencies, DevDependencies map[string]string
+		Scripts                       struct{ Start string }
+		Engines                       struct{ Node string }
+	}
+	if code.Package != nil {
+		if err := json.Unmarshal([]byte(code.Package.Text), &manifest); err != nil {
+			one.notes = append(one.notes, "package.json is no valid JSON")
+		}
+	}
+	for name, replacement := range vercelPackages {
+		if manifest.Dependencies[name] != "" || manifest.DevDependencies[name] != "" {
+			one.notes = append(one.notes, fmt.Sprintf("%s builds for Vercel only: replace the package with %s", name, replacement))
+		}
+	}
+	for _, name := range []string{"@vercel/analytics", "@vercel/speed-insights"} {
+		if manifest.Dependencies[name] != "" {
+			one.notes = append(one.notes, name+" sends no data outside Vercel")
+		}
+	}
+
+	images, processes := []map[string]any{}, []map[string]any{}
+	for _, image := range options.Node.AppCreationOptions.Images {
+		if !slices.Contains(image.Traits, "NODE") {
+			continue
+		}
+		choices := map[string]any{"name": image.Name}
+		if project.InstallCommand != "" {
+			choices["installCommand"] = project.InstallCommand
+		}
+		if project.BuildCommand != "" {
+			choices["buildCommand"] = project.BuildCommand
+		}
+		static := staticOutputs[project.Framework]
+		if project.OutputDirectory != "" && (static != "" || project.Framework == "") {
+			static = project.OutputDirectory
+		}
+		if image.StaticOutput && static != "" {
+			choices["outputDirectory"] = static
+		} else if image.StaticOutput && manifest.Scripts.Start == "" {
+			if project.Framework == "nuxtjs" {
+				for _, process := range options.Node.AppCreationOptions.Processes {
+					if process.Kind == "WEB" && slices.Contains(process.Traits, "NODE") {
+						processes = append(processes, map[string]any{"name": process.Name, "startCommand": "node .output/server/index.mjs"})
+					}
+				}
+			} else {
+				one.notes = append(one.notes, "package.json has no start script: add a start script or an output directory")
+			}
+		}
+		// Vercel reads engines.node first, then the setting of the project. The build of Deployyy reads engines.node too.
+		if major := strings.TrimSuffix(project.NodeVersion, ".x"); manifest.Engines.Node == "" && major != "" {
+			if slices.Contains([]string{"20", "22", "24"}, major) {
+				choices["buildArgs"] = []map[string]string{{"name": "NODE_VERSION", "value": major}}
+			} else {
+				one.notes = append(one.notes, "Vercel builds with Node.js "+major+". Deployyy builds with 20, 22 or 24")
+			}
+		}
+		if len(choices) > 1 {
+			images = append(images, choices)
+		}
+		break
+	}
+
+	if code.Vercel != nil {
+		var config map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(code.Vercel.Text), &config); err != nil {
+			one.notes = append(one.notes, "vercel.json is no valid JSON")
+		}
+		var crons []struct{ Path, Schedule string }
+		_ = json.Unmarshal(config["crons"], &crons)
+		for _, cron := range crons {
+			one.notes = append(one.notes, fmt.Sprintf("Cron job %s (%s) is not imported", cron.Path, cron.Schedule))
+		}
+		for _, key := range []string{"redirects", "rewrites", "headers", "routes", "functions", "builds"} {
+			if config[key] != nil {
+				one.notes = append(one.notes, "vercel.json sets "+key+", which Deployyy does not read")
+			}
+		}
+		for key, setting := range map[string]string{"installCommand": "installCommand", "buildCommand": "buildCommand"} {
+			// vercel.json replaces the setting of the project.
+			var value string
+			if json.Unmarshal(config[key], &value) == nil && value != "" && len(images) > 0 {
+				images[0][setting] = value
+			}
+		}
+	}
+	if code.Folder != nil {
+		for _, entry := range code.Folder.Entries {
+			if entry.Name == "api" && project.Framework != "nextjs" {
+				one.notes = append(one.notes, "The folder api can hold Vercel Functions, which Deployyy does not run")
+			}
+			if entry.Name == "vercel.ts" {
+				one.notes = append(one.notes, "The import does not read vercel.ts: check its cron jobs, redirects and headers")
+			}
+		}
+	}
+	if project.SSOProtection != nil || project.PasswordProtection != nil {
+		one.notes = append(one.notes, "Vercel protects the deployments with a sign-in or a password: set the access of the new environments after the import")
+	}
+	if project.CommandForIgnoringBuildStep != "" {
+		one.notes = append(one.notes, "The ignored build step is not imported: each push starts a build")
+	}
+	slices.Sort(one.notes)
+
+	one.app = map[string]any{"source": source, "previews": true, "mainLevel": "PROD"}
+	if len(images) > 0 {
+		one.app["images"] = images
+	}
+	if len(processes) > 0 {
+		one.app["processes"] = processes
+	}
+	return nil
+}
+
+func (one *vercelImport) print(team string) {
+	fmt.Printf("%s\n", one.project.Name)
+	if one.project.Link != nil {
+		fmt.Printf("  Repository     %s\n", strings.Trim(strings.Join([]string{one.project.Link.Org + "/" + one.project.Link.Repo, one.project.Link.ProductionBranch, one.project.RootDirectory}, " "), " /"))
+	}
+	if one.slug != "" {
+		fmt.Printf("  App            %s/%s/%s\n", team, one.projectSlug, one.slug)
+	}
+	if one.recipe != "" {
+		fmt.Printf("  Recipe         %s\n", one.recipe)
+	}
+	fmt.Printf("  Variables      %d\n", len(one.variables))
+	for _, domain := range one.domains {
+		fmt.Printf("  Domain         %s\n", domain)
+	}
+	for _, variable := range one.missing {
+		levels := []string{}
+		for _, level := range variable.levels {
+			levels = append(levels, levelNames[level])
+		}
+		fmt.Printf("  Missing value  %s (%s)\n", variable.Key, strings.Join(levels, ", "))
+	}
+	for _, note := range one.notes {
+		fmt.Printf("  Note           %s\n", note)
+	}
+	if one.refusal != "" {
+		fmt.Printf("  Refused        %s\n", one.refusal)
+	}
+	fmt.Println()
+}
+
+// readValues reads each readable value, eight at a time: each read starts the Vercel CLI.
+func (one *vercelImport) readValues(ctx context.Context, scope string) error {
+	failures := make([]error, len(one.variables))
+	turns := make(chan struct{}, 8)
+	var reads sync.WaitGroup
+	for index := range one.variables {
+		variable := &one.variables[index]
+		if variable.address == "" {
+			continue
+		}
+		reads.Go(func() {
+			turns <- struct{}{}
+			defer func() { <-turns }()
+			answer, err := vercelAPI[vercelVariable](ctx, scope, variable.address)
+			if err == nil && !answer.Decrypted && answer.Type != "plain" {
+				err = fmt.Errorf("Vercel returns no value of %s", variable.Key)
+			}
+			variable.Value, failures[index] = answer.Value, err
+		})
+	}
+	reads.Wait()
+	return errors.Join(failures...)
+}
+
+// create writes the app with its variables and domains, and the project when no project has the slug.
+func (one *vercelImport) create(ctx context.Context, team, teamID string) error {
+	link := apiOrigin() + "/" + team + "/" + one.projectSlug + "/" + one.slug
+	found, err := query[struct {
+		Project *struct {
+			ID   string
+			Apps page[struct{ Slug string }]
+		}
+	}](ctx, `query ($team: String!, $project: String!, $app: String!) {
+  project(team: $team, slug: $project) {
+    id
+    apps(filter: { slug: $app }, first: 1) { nodes { slug } }
+  }
+}`, map[string]any{"team": team, "project": one.projectSlug, "app": one.slug})
+	if err != nil {
+		return err
+	}
+	if found.Project != nil && len(found.Project.Apps.Nodes) > 0 {
+		fmt.Printf("%s exists: %s\n", one.project.Name, link)
+		return nil
+	}
+
+	variables := []map[string]any{}
+	for _, variable := range one.variables {
+		value, secret := variable.Value, variable.Type != "plain"
+		if value == "" {
+			// A secret needs a value. An empty value is no secret.
+			secret = false
+		}
+		if !secret {
+			// A config value is a template, and Vercel stores plain text.
+			value = strings.ReplaceAll(value, "${", `\${`)
+		}
+		target := map[string]any{"levels": variable.levels}
+		if variable.GitBranch != "" {
+			target["branch"] = variable.GitBranch
+		}
+		input := map[string]any{"key": variable.Key, "secret": secret, "value": value, "target": target}
+		if variable.Comment != "" {
+			input["note"] = variable.Comment
+		}
+		variables = append(variables, input)
+	}
+	one.app["slug"], one.app["variables"] = one.slug, variables
+
+	type app struct{ App struct{ ID string } }
+	var appID string
+	if found.Project == nil {
+		created, err := query[struct{ ProjectCreate app }](ctx, `mutation ($input: ProjectCreateInput!) { projectCreate(input: $input) { app { id } } }`,
+			map[string]any{"input": map[string]any{"teamId": teamID, "slug": one.projectSlug, "firstApp": one.app, "idempotencyKey": rand.Text()}})
+		if err != nil {
+			return err
+		}
+		appID = created.ProjectCreate.App.ID
+	} else {
+		created, err := query[struct{ AppCreate app }](ctx, `mutation ($input: AppCreateInput!) { appCreate(input: $input) { app { id } } }`,
+			map[string]any{"input": map[string]any{"projectId": found.Project.ID, "app": one.app, "idempotencyKey": rand.Text()}})
+		if err != nil {
+			return err
+		}
+		appID = created.AppCreate.App.ID
+	}
+	fmt.Printf("%s: %s/~/setup\n", one.project.Name, link)
+
+	// The app exists: a refused domain stops no other domain.
+	for _, domain := range one.domains {
+		if _, err := query[any](ctx, `mutation ($input: DomainTemplateAddInput!) { domainTemplateAdd(input: $input) { domainTemplate { id } } }`,
+			map[string]any{"input": map[string]any{"appId": appID, "host": domain, "levels": []string{"PRODUCTION"}}}); err != nil {
+			fmt.Printf("  Domain %s is not added: %s\n", domain, err)
+		}
+	}
+	if len(one.domains) > 0 {
+		fmt.Printf("  DNS records: %s/~/settings\n", link)
+	}
+	return nil
+}

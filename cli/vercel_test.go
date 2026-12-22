@@ -10,6 +10,9 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/creack/pty"
 )
 
 // fakeVercel puts a Vercel CLI in PATH that answers each address from answers and records the addresses.
@@ -17,7 +20,8 @@ func fakeVercel(t *testing.T, answers map[string]string) func() string {
 	folder := t.TempDir()
 	script := `#!/bin/sh
 if [ "$2" = "--help" ]; then echo "vercel api [endpoint] [options]"; exit 0; fi
-[ "$1 $3 $4 $5" = "api --scope acme-vercel --raw" ] || { echo "arguments: $*" >&2; exit 2; }
+if [ "$1" = whoami ]; then exit 0; fi
+[ "$2" = "/v2/teams?limit=100" ] || [ "$1 $3 $4 $5" = "api --raw --scope acme-vercel" ] || { echo "arguments: $*" >&2; exit 2; }
 echo "$2" >> "` + folder + `/calls"
 case "$2" in
 `
@@ -88,8 +92,8 @@ func (console *fakeConsole) start(t *testing.T) {
 			io.WriteString(w, `{"data":{"node":{"appCreationOptions":{"recipe":{"name":"nextjs","displayName":"Next.js"},"images":[{"name":"app","traits":["NODE"],"staticOutput":false}],"processes":[{"name":"web","kind":"WEB","traits":["NODE"]}]}}}}`)
 		case strings.Contains(request.Query, "project(team"):
 			io.WriteString(w, `{"data":{"project":`+console.project+`}}`)
-		case strings.Contains(request.Query, "team(slug"):
-			io.WriteString(w, `{"data":{"team":{"id":"team-1"}}}`)
+		case strings.Contains(request.Query, "teams {"):
+			io.WriteString(w, `{"data":{"viewer":{"teams":{"nodes":[{"id":"team-2","slug":"zoo","name":"Zoo"},{"id":"team-1","slug":"acme","name":"Acme"}]}}}}`)
 		default:
 			t.Errorf("unexpected query %s", request.Query)
 		}
@@ -99,6 +103,7 @@ func (console *fakeConsole) start(t *testing.T) {
 }
 
 var vercelAnswers = map[string]string{
+	"/v2/teams?limit=100": `{"teams":[{"slug":"acme-vercel","name":"Acme"}]}`,
 	"/v10/projects?limit=100": `{"projects":[
 		{"id":"prj_1","name":"web","framework":"nextjs","buildCommand":"pnpm build:web","installCommand":null,"outputDirectory":null,"rootDirectory":"apps/web","nodeVersion":"24.x","targets":{"production":{"id":"dpl_1"}},"link":{"type":"github","org":"acme","repo":"Shop","productionBranch":"main"}},
 		{"id":"prj_2","name":"lab","framework":null,"nodeVersion":"24.x","link":{"type":"gitlab"}}],"pagination":{"count":2,"next":null,"prev":null}}`,
@@ -128,7 +133,7 @@ func TestImportVercelReports(t *testing.T) {
 	calls := fakeVercel(t, vercelAnswers)
 	console := &fakeConsole{config: "export default {}", manifest: `{}`, project: "null"}
 	console.start(t)
-	output, err := run(t, "", "import", "vercel", "--scope", "acme-vercel", "--team", "acme")
+	output, err := run(t, "", "import", "vercel", "--vercel-team", "acme-vercel", "--team", "acme")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +167,7 @@ func TestImportVercelCreatesNothingWhileBlocked(t *testing.T) {
 	os.WriteFile(values, []byte("STRIPE_KEY=sk_live\n"), 0o600)
 	pulled := filepath.Join(t.TempDir(), "pulled.env")
 	os.WriteFile(pulled, []byte("STRIPE_KEY=\"[SENSITIVE]\"\n"), 0o600)
-	arguments := []string{"import", "vercel", "web", "--scope", "acme-vercel", "--team", "acme", "--create", "--production-env", values, "--preview-env"}
+	arguments := []string{"import", "vercel", "web", "--vercel-team", "acme-vercel", "--team", "acme", "--create", "--production-env", values, "--preview-env"}
 
 	output, err := run(t, "", append(arguments, pulled)...)
 	if err == nil || strings.Contains(output, "STRIPE_KEY (production)") || !strings.Contains(output, "STRIPE_KEY (staging, preview)") {
@@ -185,7 +190,7 @@ func TestImportVercelCreates(t *testing.T) {
 	production, preview := filepath.Join(t.TempDir(), "production.env"), filepath.Join(t.TempDir(), "preview.env")
 	os.WriteFile(production, []byte("export STRIPE_KEY='sk_live'\n"), 0o600)
 	os.WriteFile(preview, []byte("STRIPE_KEY=sk_test # test mode\n"), 0o600)
-	arguments := []string{"import", "vercel", "web", "--scope", "acme-vercel", "--team", "acme", "--create", "--production-env", production, "--preview-env", preview}
+	arguments := []string{"import", "vercel", "web", "--vercel-team", "acme-vercel", "--team", "acme", "--create", "--production-env", production, "--preview-env", preview}
 
 	output, err := run(t, "", arguments...)
 	if err != nil || !strings.Contains(output, "/acme/shop/web/~/setup\n") || !strings.Contains(output, "Domain shop.example.com is not added: Another app holds shop.example.com") {
@@ -232,7 +237,7 @@ func TestImportVercelNeedsTheCommandAPI(t *testing.T) {
 	os.WriteFile(filepath.Join(folder, "vercel"), []byte("#!/bin/sh\n[ \"$2\" = --help ] || touch "+folder+"/deployed\necho 'vercel deploy [project-path]'\n"), 0o755)
 	t.Setenv("PATH", folder+":/usr/bin:/bin")
 	t.Setenv("HOME", t.TempDir())
-	if _, err := run(t, "", "import", "vercel", "--scope", "acme-vercel", "--team", "acme"); err == nil || !strings.Contains(err.Error(), "newest Vercel CLI") {
+	if _, err := run(t, "", "import", "vercel", "--vercel-team", "acme-vercel", "--team", "acme"); err == nil || !strings.Contains(err.Error(), "newest Vercel CLI") {
 		t.Errorf("an older Vercel CLI: %v", err)
 	}
 	if _, err := os.Stat(folder + "/deployed"); err == nil {
@@ -240,11 +245,98 @@ func TestImportVercelNeedsTheCommandAPI(t *testing.T) {
 	}
 }
 
+func TestImportVercelNeedsASignIn(t *testing.T) {
+	folder := t.TempDir()
+	os.WriteFile(filepath.Join(folder, "vercel"), []byte("#!/bin/sh\n[ \"$2\" = --help ] && echo 'vercel api [endpoint]' && exit 0\n[ $1 = whoami ] || touch "+folder+"/called\nexit 1\n"), 0o755)
+	t.Setenv("PATH", folder+":/usr/bin:/bin")
+	if _, err := run(t, "", "import", "vercel", "--vercel-team", "acme-vercel", "--team", "acme"); err == nil || !strings.Contains(err.Error(), "vercel login") {
+		t.Errorf("a signed-out Vercel CLI: %v", err)
+	}
+	if _, err := os.Stat(folder + "/called"); err == nil {
+		t.Error("the import starts a sign-in without a terminal")
+	}
+}
+
+// converse runs the CLI in a terminal: each step waits for its text and types its answer.
+func converse(t *testing.T, steps [][2]string, arguments ...string) (string, error) {
+	t.Setenv("ACCESSIBLE", "1")
+	terminal, side, err := pty.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer terminal.Close()
+	stdin, stdout := os.Stdin, os.Stdout
+	os.Stdin, os.Stdout = side, side
+	defer func() { os.Stdin, os.Stdout = stdin, stdout }()
+	talk := make(chan string, 1)
+	go func() {
+		output, from, buffer := "", 0, make([]byte, 4096)
+		for {
+			read, err := terminal.Read(buffer)
+			output += string(buffer[:read])
+			for len(steps) > 0 && strings.Contains(output[from:], steps[0][0]) {
+				from += strings.Index(output[from:], steps[0][0]) + len(steps[0][0])
+				// The program turns the echo off after its question.
+				time.Sleep(50 * time.Millisecond)
+				io.WriteString(terminal, steps[0][1]+"\r")
+				steps = steps[1:]
+			}
+			if err != nil {
+				talk <- output
+				return
+			}
+		}
+	}()
+	root := rootCommand()
+	root.SetArgs(arguments)
+	err = root.ExecuteContext(t.Context())
+	side.Close()
+	return <-talk, err
+}
+
+// In a terminal, the import asks for the teams, the projects and the missing values, and creates after a confirmation.
+func TestImportVercelAsks(t *testing.T) {
+	fakeVercel(t, vercelAnswers)
+	console := &fakeConsole{config: "export default {}", manifest: `{}`, project: "null"}
+	console.start(t)
+	preview := filepath.Join(t.TempDir(), "preview.env")
+	os.WriteFile(preview, []byte("STRIPE_KEY=sk_test\n"), 0o600)
+	steps := [][2]string{
+		{"between 1 and 2", "1"},                           // Acme: the teams stand in the order of their names.
+		{"between 0 and 1", "1"}, {"between 0 and 1", "0"}, // web, then the end of the list.
+		{"between 1 and 3", "1"}, // Type each value.
+		{"STRIPE_KEY (production)", "sk_live"}, {"STRIPE_KEY (staging, preview)", ""},
+		{"between 1 and 3", "2"}, // Read a .env file.
+		{".env file of staging and previews", preview},
+		{"between 1 and 3", "2"}, // Change names.
+		{"Project of web", "store"}, {"App of web", "front"},
+		{"between 1 and 3", "1"}, // Create.
+	}
+	output, err := converse(t, steps, "import", "vercel")
+	if err != nil || len(console.inputs["projectCreate"]) != 1 {
+		t.Fatalf("%v\n%s", err, output)
+	}
+	if strings.Contains(output, "sk_live") || strings.Contains(output, "lab") {
+		t.Errorf("the output holds a value or a project without a GitHub repository: %s", output)
+	}
+	body, _ := json.Marshal(console.inputs["projectCreate"][0])
+	for _, part := range []string{`"value":"sk_live"`, `"value":"sk_test"`, `"teamId":"team-1"`, `"slug":"store"`, `"slug":"front"`} {
+		if !strings.Contains(string(body), part) {
+			t.Errorf("no %s in %s", part, body)
+		}
+	}
+
+	output, err = converse(t, [][2]string{{"between 1 and 3", "3"}}, "import", "vercel", "web", "--team", "acme")
+	if err == nil || len(console.inputs["projectCreate"]) != 1 {
+		t.Errorf("a skipped project: %v\n%s", err, output)
+	}
+}
+
 func TestImportVercelRefusesAMissingFolder(t *testing.T) {
 	fakeVercel(t, vercelAnswers)
 	console := &fakeConsole{noFolder: true, project: "null"}
 	console.start(t)
-	report, err := run(t, "", "import", "vercel", "web", "--scope", "acme-vercel", "--team", "acme")
+	report, err := run(t, "", "import", "vercel", "web", "--vercel-team", "acme-vercel", "--team", "acme")
 	if err != nil || !strings.Contains(report, "Folder apps/web does not exist on branch main of acme/Shop") {
 		t.Fatalf("%v\n%s", err, report)
 	}
@@ -254,7 +346,7 @@ func TestImportVercelRefusesNextWithoutAStandaloneServer(t *testing.T) {
 	fakeVercel(t, vercelAnswers)
 	console := &fakeConsole{manifest: `{"dependencies":{"next":"10.0.5"}}`, project: "null"}
 	console.start(t)
-	report, err := run(t, "", "import", "vercel", "web", "--scope", "acme-vercel", "--team", "acme")
+	report, err := run(t, "", "import", "vercel", "web", "--vercel-team", "acme-vercel", "--team", "acme")
 	if err != nil || !strings.Contains(report, "Next.js 10 makes no standalone server") {
 		t.Fatalf("%v\n%s", err, report)
 	}

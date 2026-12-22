@@ -1,9 +1,11 @@
 // node --test recipes/nextjs/cache-handler.test.mjs
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 
 const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'cache-handler-'))
 process.env.CACHE_DIR = cache
@@ -88,4 +90,17 @@ test('the sweep removes an expired entry and keeps the others', async (t) => {
   for (let i = 0; i < 100 && expired().length; i++) await new Promise((done) => setTimeout(done, 10))
   assert.equal(expired().length, 0)
   assert.equal(await new Response((await useCache.get('sweep-new', [])).value).text(), 'new')
+})
+
+test('the wrappers load the store, and the file tracer of Next.js finds no path to it', async () => {
+  const app = fs.mkdtempSync(path.join(os.tmpdir(), 'inject-'))
+  test.after(() => fs.rmSync(app, { recursive: true, force: true }))
+  fs.copyFileSync(new URL('./platform/cache-handler.mjs', import.meta.url), path.join(app, 'deployyy-cache-store.mjs'))
+  execFileSync(process.execPath, [fileURLToPath(new URL('./platform/inject-next-config.mjs', import.meta.url))], { cwd: app })
+  for (const name of ['deployyy-cache-handler.mjs', 'deployyy-use-cache-handler.mjs']) {
+    assert.doesNotMatch(fs.readFileSync(path.join(app, name), 'utf8'), /import\((\/\*.*?\*\/|\s)*["'`]/)
+  }
+  const { default: wrapper } = await import(path.join(app, 'deployyy-use-cache-handler.mjs'))
+  await one.useCache.set('wrapped', Promise.resolve(entry('v')))
+  assert.equal(await new Response((await wrapper.get('wrapped', [])).value).text(), 'v')
 })

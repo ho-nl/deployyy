@@ -125,10 +125,12 @@ RUN --mount=type=bind,from=deployyy-previous-static,target=/previous \
     node .platform/carry-static.mjs /previous/.next .next
 
 # The cache seed: extracted onto the shared cache volume by the operator's
-# per-build Job, which runs `sh`, `tar`, `sed` and `head` as uid 1001.
+# per-build Job, which runs `sh`, `tar`, `sed` and `head` as uid 1001, and
+# uploaded to Bunny Storage when Edge Storage Cache is active.
 FROM busybox:1.37 AS cache-seed
 ARG DEPLOYYY_APP_DIR=.
 COPY --from=builder --chown=1001:1001 /app/${DEPLOYYY_APP_DIR}/cache-seed.tar.gz /seed/cache-seed.tar.gz
+COPY --from=builder --chown=1001:1001 /app/${DEPLOYYY_APP_DIR}/edge-seed.tar.gz /seed/edge-seed.tar.gz
 LABEL app.deployyy.pod-security="restricted"
 USER 1001:1001
 

@@ -36,8 +36,8 @@
  * /_next/image at the edge).
  */
 
-import { readFileSync, writeFileSync, mkdirSync, statSync, existsSync, rmSync } from 'node:fs'
-import { join } from 'node:path'
+import { readFileSync, writeFileSync, mkdirSync, statSync, existsSync, rmSync, readdirSync } from 'node:fs'
+import { join, dirname, extname, relative, sep } from 'node:path'
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { execFileSync } from 'node:child_process'
@@ -47,6 +47,72 @@ const NEXT_DIR = join(ROOT, '.next')
 const BUILD_ID = readFileSync(join(NEXT_DIR, 'BUILD_ID'), 'utf8').trim()
 const OUTPUT_DIR = join(ROOT, 'cache-seed')
 const TARBALL = join(ROOT, 'cache-seed.tar.gz')
+const EDGE_DIR = join(ROOT, 'edge-seed')
+const EDGE_TARBALL = join(ROOT, 'edge-seed.tar.gz')
+
+const MIME_BY_EXT = {
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.cjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.map': 'application/json; charset=utf-8',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
+  '.eot': 'application/vnd.ms-fontobject',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.avif': 'image/avif',
+  '.gif': 'image/gif',
+  '.ico': 'image/x-icon',
+  '.txt': 'text/plain; charset=utf-8',
+  '.xml': 'application/xml; charset=utf-8',
+  '.wasm': 'application/wasm',
+}
+
+function packEdgeEnvelope(status, headers, tags, bodyBuf) {
+  const meta = JSON.stringify({ status, headers, tags, cachedAt: Date.now() }) + '\n'
+  return Buffer.concat([Buffer.from(meta, 'utf8'), bodyBuf])
+}
+
+function writeEdgeFile(relPath, buf) {
+  const full = join(EDGE_DIR, relPath)
+  mkdirSync(dirname(full), { recursive: true })
+  writeFileSync(full, buf)
+}
+
+function edgeCacheControl(revalidateSeconds) {
+  const sMaxAge = typeof revalidateSeconds === 'number' && revalidateSeconds > 0 ? revalidateSeconds : 31536000
+  return `public, s-maxage=${sMaxAge}, max-age=0, stale-while-revalidate=86400`
+}
+
+function edgeTags(route, rawNextTags) {
+  const set = new Set(['deployyy-page', `path:${route}`])
+  if (typeof rawNextTags === 'string') {
+    for (const t of rawNextTags.split(',')) {
+      const clean = t.trim()
+      if (clean) set.add(clean)
+    }
+  }
+  const list = Array.from(set)
+  return { list, header: `,${list.join(',')},` }
+}
+
+function walkDir(dir, base = dir) {
+  const out = []
+  if (!existsSync(dir)) return out
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name)
+    if (entry.isDirectory()) out.push(...walkDir(full, base))
+    else out.push(relative(base, full))
+  }
+  return out
+}
 
 const nextVersion = createRequire(join(ROOT, 'package.json'))('next/package.json').version
 const nextMajor = parseInt(nextVersion, 10)
@@ -133,14 +199,18 @@ function entryFor(route) {
 }
 
 rmSync(OUTPUT_DIR, { recursive: true, force: true })
+rmSync(EDGE_DIR, { recursive: true, force: true })
 const dataDir = join(OUTPUT_DIR, 'data', BUILD_ID)
 const buildsDir = join(OUTPUT_DIR, '_builds')
 mkdirSync(dataDir, { recursive: true })
 mkdirSync(buildsDir, { recursive: true })
 writeFileSync(join(buildsDir, BUILD_ID), Date.now().toString())
+mkdirSync(EDGE_DIR, { recursive: true })
+writeFileSync(join(EDGE_DIR, '_edge_build'), BUILD_ID)
 
 let count = 0
 let totalSize = 0
+let edgeCount = 0
 
 if (nextMajor < 13 || nextMajor > 16) {
   console.log(
@@ -148,8 +218,9 @@ if (nextMajor < 13 || nextMajor > 16) {
   )
 } else {
   const manifest = readJson(join(NEXT_DIR, 'prerender-manifest.json')) ?? { routes: {} }
+  const concreteRoutes = manifest.routes ?? {}
   const routes = new Set([
-    ...Object.keys(manifest.routes ?? {}),
+    ...Object.keys(concreteRoutes),
     ...Object.keys(manifest.dynamicRoutes ?? {}),
   ])
   for (const route of routes) {
@@ -162,15 +233,91 @@ if (nextMajor < 13 || nextMajor > 16) {
     totalSize += json.length
     console.log(`  ${entry.key} (${entry.value.kind}) -> ${md5(entry.key)}.json (${(json.length / 1024).toFixed(1)}KB)`)
   }
+
+  // Pack concrete prerendered routes for Bunny Edge Storage Cache (HTML, RSC,
+  // and Pages Router /_next/data JSON). Skip dynamicRoutes fallback shells and
+  // postponed PPR shells — those need the Next.js server to complete.
+  for (const [route, info] of Object.entries(concreteRoutes)) {
+    if (route === '/_not-found' || route === '/404' || route === '/500') continue
+    const norm = route === '/' ? 'index' : route.replace(/^\/+/, '').replace(/\/+$/, '')
+    const cc = edgeCacheControl(info?.initialRevalidateSeconds)
+    const appBase = join(NEXT_DIR, 'server', 'app', norm)
+    const pagesBase = join(NEXT_DIR, 'server', 'pages', norm)
+
+    if (existsSync(`${appBase}.html`)) {
+      const meta = readJson(`${appBase}.meta`) ?? {}
+      if (meta.postponed != null) continue
+      const status = meta.status ?? 200
+      if (status !== 200) continue
+      const { list: tags, header: cdnTag } = edgeTags(route, meta.headers?.['x-next-cache-tags'])
+      const baseHeaders = {
+        'cache-control': cc,
+        'cdn-tag': cdnTag,
+        vary: 'RSC, Next-Router-State-Tree, Next-Router-Prefetch',
+        'x-nextjs-prerender': '1',
+      }
+      writeEdgeFile(
+        `${BUILD_ID}/pages/${norm}.__html`,
+        packEdgeEnvelope(status, { 'content-type': 'text/html; charset=utf-8', ...baseHeaders }, tags, readFileSync(`${appBase}.html`)),
+      )
+      edgeCount++
+      if (existsSync(`${appBase}.rsc`)) {
+        writeEdgeFile(
+          `${BUILD_ID}/pages/${norm}.__rsc`,
+          packEdgeEnvelope(status, { 'content-type': 'text/x-component', ...baseHeaders }, tags, readFileSync(`${appBase}.rsc`)),
+        )
+        edgeCount++
+      }
+    } else if (existsSync(`${pagesBase}.html`)) {
+      const meta = readJson(`${pagesBase}.meta`) ?? {}
+      const status = meta.status ?? 200
+      if (status !== 200) continue
+      const { list: tags, header: cdnTag } = edgeTags(route, meta.headers?.['x-next-cache-tags'])
+      const baseHeaders = {
+        'cache-control': cc,
+        'cdn-tag': cdnTag,
+        'x-nextjs-prerender': '1',
+      }
+      writeEdgeFile(
+        `${BUILD_ID}/pages/${norm}.__html`,
+        packEdgeEnvelope(status, { 'content-type': 'text/html; charset=utf-8', ...baseHeaders }, tags, readFileSync(`${pagesBase}.html`)),
+      )
+      edgeCount++
+      if (existsSync(`${pagesBase}.json`) && typeof info?.dataRoute === 'string' && info.dataRoute.startsWith('/_next/data/')) {
+        const dataRel = info.dataRoute.slice('/_next/data/'.length)
+        writeEdgeFile(
+          `${BUILD_ID}/data/${dataRel}`,
+          packEdgeEnvelope(status, { 'content-type': 'application/json; charset=utf-8', ...baseHeaders }, tags, readFileSync(`${pagesBase}.json`)),
+        )
+        edgeCount++
+      }
+    }
+  }
 }
 
-console.log(`\nPacked ${count} routes (${(totalSize / 1024).toFixed(0)}KB) for build ${BUILD_ID}, Next ${nextVersion}`)
+// Pack immutable /_next/static/* assets (shared across builds under static/).
+const staticDir = join(NEXT_DIR, 'static')
+for (const rel of walkDir(staticDir)) {
+  const posixRel = rel.split(sep).join('/')
+  const ct = MIME_BY_EXT[extname(rel).toLowerCase()] || 'application/octet-stream'
+  writeEdgeFile(
+    `static/${posixRel}`,
+    packEdgeEnvelope(200, { 'content-type': ct, 'cache-control': 'public, max-age=31536000, immutable' }, [], readFileSync(join(staticDir, rel))),
+  )
+  edgeCount++
+}
+
+console.log(`\nPacked ${count} routes (${(totalSize / 1024).toFixed(0)}KB) and ${edgeCount} edge objects for build ${BUILD_ID}, Next ${nextVersion}`)
 
 // The tarball itself is gzip-compressed for transport only; the entries it
 // holds are plain JSON, as the handler writes them.
 execFileSync('tar', ['-czf', TARBALL, '-C', OUTPUT_DIR, '.'])
 const tarSize = statSync(TARBALL).size
 console.log(`Created cache-seed.tar.gz (${(tarSize / 1024).toFixed(0)}KB)`)
+
+execFileSync('tar', ['-czf', EDGE_TARBALL, '-C', EDGE_DIR, '.'])
+const edgeTarSize = statSync(EDGE_TARBALL).size
+console.log(`Created edge-seed.tar.gz (${(edgeTarSize / 1024).toFixed(0)}KB)`)
 
 // The seed ships as its own image, so it never slows an app pull. It still
 // slows the seed Job and fills the per-env cache volume (20Gi). Warn well

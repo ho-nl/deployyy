@@ -95,17 +95,40 @@ async function safeReadFile(filePath, encoding) {
 // older than `expired` is not served from the moment `expired` on, which lies ahead for revalidateTag(tag, profile).
 const stamps = new Map()
 
+async function notifyEdgePurge(tags, stamp) {
+  const url = process.env.DEPLOYYY_EDGE_PURGE_URL
+  const token = process.env.DEPLOYYY_EDGE_PURGE_TOKEN
+  if (!url || !token || !tags.length) return
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ tags, expired: stamp.expired, stale: stamp.stale }),
+      signal: AbortSignal.timeout(5000),
+    })
+    if (!res.ok) {
+      console.error(`[cache-handler] edge purge returned HTTP ${res.status}`)
+    }
+  } catch (err) {
+    console.error('[cache-handler] edge purge error:', err?.message || err)
+  }
+}
+
 async function stampTags(tags, durations) {
   const now = Date.now()
   const stamp = durations
     ? { expired: durations.expire === undefined ? 0 : now + durations.expire * 1000, stale: now }
     : { expired: now, stale: 0 }
-  await Promise.all(
-    tags.map(async (tag) => {
+  await Promise.all([
+    ...tags.map(async (tag) => {
       await atomicWrite(path.join(/*turbopackIgnore: true*/ dirs.tags(), md5(tag)), `${stamp.expired} ${stamp.stale}`)
       stamps.set(tag, { readAt: Date.now(), stamp })
     }),
-  )
+    notifyEdgePurge(tags, stamp),
+  ])
 }
 
 function readStamp(tag) {
@@ -125,8 +148,9 @@ function readStamp(tag) {
 async function tagState(tags, timestamp) {
   const found = await Promise.all(tags.map(readStamp))
   const now = Date.now()
-  if (found.some(({ expired }) => expired >= timestamp && expired <= now)) return 'expired'
-  return found.some(({ stale }) => stale >= timestamp) ? 'stale' : 'fresh'
+  const ts = Math.floor(timestamp)
+  if (found.some(({ expired }) => expired >= ts && expired <= now)) return 'expired'
+  return found.some(({ stale }) => stale >= ts) ? 'stale' : 'fresh'
 }
 
 let initialized = false

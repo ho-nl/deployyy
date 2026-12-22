@@ -104,3 +104,35 @@ test('the wrappers load the store, and the file tracer of Next.js finds no path 
   await one.useCache.set('wrapped', Promise.resolve(entry('v')))
   assert.equal(await new Response((await wrapper.get('wrapped', [])).value).text(), 'v')
 })
+
+test('revalidateTag notifies the operator edge-purge endpoint when configured', async (t) => {
+  const { default: http } = await import('node:http')
+  const received = []
+  const server = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', (c) => (body += c))
+    req.on('end', () => {
+      received.push({ method: req.method, auth: req.headers.authorization, body: JSON.parse(body) })
+      res.writeHead(204)
+      res.end()
+    })
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+
+  const { port } = server.address()
+  process.env.DEPLOYYY_EDGE_PURGE_URL = `http://127.0.0.1:${port}/purge`
+  process.env.DEPLOYYY_EDGE_PURGE_TOKEN = 'test-token-123'
+  t.after(() => {
+    delete process.env.DEPLOYYY_EDGE_PURGE_URL
+    delete process.env.DEPLOYYY_EDGE_PURGE_TOKEN
+  })
+
+  const handler = new one.default({})
+  await handler.revalidateTag(['product-42', 'catalog'])
+  assert.equal(received.length, 1)
+  assert.equal(received[0].method, 'POST')
+  assert.equal(received[0].auth, 'Bearer test-token-123')
+  assert.deepEqual(received[0].body.tags, ['product-42', 'catalog'])
+  assert.ok(received[0].body.expired > 0)
+})

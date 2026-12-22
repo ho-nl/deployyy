@@ -29,8 +29,8 @@ jobs:
           for f in recipes/*/platform/*.php; do php -l "$f"; done
           for f in recipes/*/platform/*.mjs; do node --check "$f"; done
 
-      - name: Next.js cache handler
-        run: node --test recipes/nextjs/cache-handler.test.mjs
+      - name: Next.js cache handler and edge seed
+        run: node --test recipes/nextjs/*.test.mjs
 
       # Each PHP recipe holds the same sendmail-tagged and otel bundle.
       - name: Shared PHP support files have not drifted

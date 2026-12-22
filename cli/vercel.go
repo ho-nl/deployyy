@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -207,14 +208,14 @@ func importCommand() *cobra.Command {
 	vercel := &cobra.Command{
 		Use:   "vercel [<vercel project>...]",
 		Short: "Import Vercel projects",
-		Long: `In a terminal, the command asks for the Vercel team, the Deployyy team, the projects and each missing value. Then the command prints what each new app gets and what stays at Vercel, and creates the apps after a confirmation. A flag or a project name answers its question. In a Git repository, the list of projects starts with the projects of that repository.
+		Long: `In a terminal, the command asks for the Vercel team, the Deployyy team, the Vercel projects, a new or existing Deployyy project and each missing value. Then the command prints what each new app gets and what stays at Vercel, and creates the apps after a confirmation. A flag or a project name answers its question. In a Git repository, the list of projects starts with the projects of that repository.
 
 Without a terminal, such as in a script or a pipe, the command prints that report and creates nothing. Without a project name, the report lists each project of the Vercel team. The report reads no value of a variable.
 
 --create asks no question and creates one app for each named project. With --create, an import with a refusal or a missing value creates nothing.
 
   repository      A GitHub repository. The Deployyy GitHub App needs access to the repository.
-  project, app    The project has the name of the repository, or --project. The app has the name of the Vercel project. Vercel projects of one repository become apps of one project. An app that exists stays as it is.
+  project, app    In a terminal, a person picks a new or existing project. Else the project has the name of the repository, or --project. The app has the name of the Vercel project. Vercel projects of one repository become apps of one project. An app that exists stays as it is.
   production      The branch of the live site on Vercel. When that branch is gone or lacks the root directory: the production branch of the settings, else the default branch on GitHub.
   staging         Each branch with a domain of its own, and each custom environment of one branch.
   previews        Each open pull request.
@@ -497,10 +498,53 @@ The command calls the Vercel CLI, which keeps the sign-in at Vercel: npm install
 			if err := errors.Join(failures...); err != nil {
 				return err
 			}
+			// The projects of the team by slug, and the picked project of each repository.
+			existing, picked := map[string]string{}, map[string]string{}
+			if interactive && projectSlug == "" {
+				read, err := query[struct {
+					Team struct {
+						Projects page[struct{ Slug, DisplayName string }]
+					}
+				}](ctx, `query ($team: String!) { team(slug: $team) { projects(filter: { state: ACTIVE }, first: 200) { nodes { slug displayName } } } }`, map[string]any{"team": team})
+				if err != nil {
+					return err
+				}
+				for _, one := range read.Team.Projects.Nodes {
+					existing[one.Slug] = cmp.Or(one.DisplayName, one.Slug)
+				}
+				slugs := slices.SortedFunc(maps.Keys(existing), func(one, other string) int {
+					return strings.Compare(strings.ToLower(existing[one]), strings.ToLower(existing[other]))
+				})
+				for _, one := range imports {
+					if one.refusal != "" {
+						continue
+					}
+					repository := one.project.Link.Org + "/" + one.project.Link.Repo
+					if picked[repository] != "" || len(existing) == 0 {
+						continue
+					}
+					slug, options := slugOf(one.project.Link.Repo, 38), []huh.Option[string]{}
+					if existing[slug] == "" {
+						options = append(options, huh.NewOption("New project "+slug, slug))
+					}
+					for _, other := range slugs {
+						label := existing[other]
+						if label != other {
+							label += " (" + other + ")"
+						}
+						options = append(options, huh.NewOption(label, other))
+					}
+					if err := ask(huh.NewSelect[string]().Title("Deployyy project of " + repository).Options(options...).Height(min(len(options), 15) + 1).Value(&slug)); err != nil {
+						return err
+					}
+					picked[repository] = slug
+				}
+			}
+
 			blocked, taken := 0, map[string]string{}
 			for _, one := range imports {
 				if one.project.Link != nil {
-					one.projectSlug = cmp.Or(projectSlug, slugOf(one.project.Link.Repo, 38))
+					one.projectSlug = cmp.Or(projectSlug, picked[one.project.Link.Org+"/"+one.project.Link.Repo], slugOf(one.project.Link.Repo, 38))
 					// <app>-<project> is the address of the app: 40 characters at most.
 					one.slug = slugOf(one.project.Name, 39-len(one.projectSlug))
 				}
@@ -560,7 +604,9 @@ The command calls the Vercel CLI, which keeps the sign-in at Vercel: npm install
 					case "names":
 						for _, one := range ready {
 							// <app>-<project> is the address of the app: 40 characters at most.
-							if err := ask(huh.NewInput().Title("Project of " + one.project.Name).Value(&one.projectSlug).Validate(func(name string) error {
+							if existing[one.projectSlug] != "" {
+								// A picked project keeps its name.
+							} else if err := ask(huh.NewInput().Title("Project of " + one.project.Name).Value(&one.projectSlug).Validate(func(name string) error {
 								if name == "" || name != slugOf(name, 38) {
 									return errors.New("A name has 1 to 38 lowercase letters, digits and dashes")
 								}

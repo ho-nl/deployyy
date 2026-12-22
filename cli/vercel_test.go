@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -84,16 +85,19 @@ func (console *fakeConsole) start(t *testing.T) {
 				folder = nil
 			}
 			json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"viewer": map[string]any{"githubRepository": map[string]any{
-				"folder":   folder,
-				"configTS": text(console.config), "package": text(console.manifest),
+				"application": map[string]string{"name": "GraphCommerce 10"},
+				"folder":      folder,
+				"configTS":    text(console.config), "package": text(console.manifest),
 				"vercel": text(`{"crons":[{"path":"/api/cron","schedule":"0 5 * * *"}],"redirects":[]}`),
 			}}}})
 		case strings.Contains(request.Query, "appCreationOptions"):
 			io.WriteString(w, `{"data":{"node":{"appCreationOptions":{"recipe":{"name":"nextjs","displayName":"Next.js"},"images":[{"name":"app","traits":["NODE"],"staticOutput":false}],"processes":[{"name":"web","kind":"WEB","traits":["NODE"]}]}}}}`)
 		case strings.Contains(request.Query, "project(team"):
 			io.WriteString(w, `{"data":{"project":`+console.project+`}}`)
+		case strings.Contains(request.Query, "team(slug"):
+			io.WriteString(w, `{"data":{"team":{"id":"team-1"}}}`)
 		case strings.Contains(request.Query, "teams {"):
-			io.WriteString(w, `{"data":{"viewer":{"teams":{"nodes":[{"id":"team-2","slug":"zoo","name":"Zoo"},{"id":"team-1","slug":"acme","name":"Acme"}]}}}}`)
+			io.WriteString(w, `{"data":{"viewer":{"teams":{"nodes":[{"id":"team-3","slug":"other","name":"Other","viewerAccess":{"membershipRoles":[]}},{"id":"team-2","slug":"zoo","name":"Zoo","viewerAccess":{"membershipRoles":["DEVELOPER"]}},{"id":"team-1","slug":"acme","name":"Acme","viewerAccess":{"membershipRoles":["OWNER"]}}]}}}}`)
 		default:
 			t.Errorf("unexpected query %s", request.Query)
 		}
@@ -138,9 +142,11 @@ func TestImportVercelReports(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, line := range []string{
-		"  Repository     acme/Shop main apps/web\n",
+		"  Repository     acme/Shop\n",
+		"  Branch         main (production)\n",
+		"  Root directory apps/web\n",
 		"  App            acme/shop/web\n",
-		"  Recipe         Next.js\n",
+		"  Application    GraphCommerce 10\n",
 		"  Node.js        18\n",
 		"  Domain         shop.example.com\n",
 		"  Missing value  STRIPE_KEY (production)\n",
@@ -316,7 +322,7 @@ func TestImportVercelAsks(t *testing.T) {
 	if err != nil || len(console.inputs["projectCreate"]) != 1 {
 		t.Fatalf("%v\n%s", err, output)
 	}
-	if strings.Contains(output, "sk_live") || strings.Contains(output, "lab") {
+	if strings.Contains(output, "sk_live") || strings.Contains(output, "lab") || strings.Contains(output, "Other") {
 		t.Errorf("the output holds a value or a project without a GitHub repository: %s", output)
 	}
 	body, _ := json.Marshal(console.inputs["projectCreate"][0])
@@ -329,6 +335,18 @@ func TestImportVercelAsks(t *testing.T) {
 	output, err = converse(t, [][2]string{{"between 1 and 3", "3"}}, "import", "vercel", "web", "--team", "acme")
 	if err == nil || len(console.inputs["projectCreate"]) != 1 {
 		t.Errorf("a skipped project: %v\n%s", err, output)
+	}
+
+	// The project of the Git repository of the current folder is selected.
+	t.Chdir(t.TempDir())
+	for _, arguments := range [][]string{{"init", "-q"}, {"remote", "add", "fork", "git@github.com:person/shop.git"}, {"remote", "add", "origin", "git@github.com:Acme/shop.git"}} {
+		if output, err := exec.Command("git", arguments...).CombinedOutput(); err != nil {
+			t.Fatalf("%v %s", err, output)
+		}
+	}
+	output, err = converse(t, [][2]string{{"✓ web  acme/Shop  apps/web", "0"}, {"between 1 and 3", "3"}}, "import", "vercel", "--team", "acme")
+	if err == nil || !strings.Contains(output, "Missing values of web") {
+		t.Errorf("the project of the current repository: %v\n%s", err, output)
 	}
 }
 

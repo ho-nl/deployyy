@@ -12,7 +12,7 @@
 #     DEPLOYYY_BUILD_COMMAND (else `scripts.build` of package.json when present).
 #
 # Build-args (the hosted build resolves them): NODE_VERSION from package.json
-# `engines.node` or .nvmrc (20, 22 or 24); DEPLOYYY_APP_DIR, the root directory
+# `engines.node` or .nvmrc (20, 22 or 24), or from the build arguments of the app; DEPLOYYY_APP_DIR, the root directory
 # of the app inside its workspace; DEPLOYYY_INSTALL_COMMAND, DEPLOYYY_BUILD_COMMAND
 # and DEPLOYYY_OUTPUT_DIRECTORY from the app recipe choices. With DEPLOYYY_APP_DIR
 # the build context is the root of the workspace (pnpm, Yarn or npm workspaces):
@@ -32,7 +32,8 @@ ARG DEPLOYYY_BUILD_COMMAND_B64=""
 ARG DEPLOYYY_OUTPUT_DIRECTORY=""
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0 CI=1
 WORKDIR /app
-RUN corepack enable
+# Node.js 25 and later ship without corepack.
+RUN command -v corepack >/dev/null || npm install --global --no-audit --no-fund corepack@0.34.0; corepack enable
 # The whole tree: workspaces, patches, .yarn/ releases and postinstall code
 # generation need more than the lockfile.
 COPY . .

@@ -100,7 +100,7 @@ func (console *fakeConsole) start(t *testing.T) {
 
 var vercelAnswers = map[string]string{
 	"/v10/projects?limit=100": `{"projects":[
-		{"id":"prj_1","name":"web","framework":"nextjs","buildCommand":"pnpm build:web","installCommand":null,"outputDirectory":null,"rootDirectory":"apps/web","nodeVersion":"24.x","link":{"type":"github","org":"acme","repo":"Shop","productionBranch":"main"}},
+		{"id":"prj_1","name":"web","framework":"nextjs","buildCommand":"pnpm build:web","installCommand":null,"outputDirectory":null,"rootDirectory":"apps/web","nodeVersion":"24.x","targets":{"production":{"id":"dpl_1"}},"link":{"type":"github","org":"acme","repo":"Shop","productionBranch":"main"}},
 		{"id":"prj_2","name":"lab","framework":null,"nodeVersion":"24.x","link":{"type":"gitlab"}}],"pagination":{"count":2,"next":null,"prev":null}}`,
 	"/v10/projects/prj_1/env": `{"envs":[
 		{"id":"e1","key":"API_URL","type":"plain","target":["production","preview","development"],"comment":"The shop API"},
@@ -116,6 +116,7 @@ var vercelAnswers = map[string]string{
 	"/v10/projects/prj_2/env":              `{"envs":[]}`,
 	"/v1/env?projectId=prj_2":              `{"data":[],"pagination":{"count":0,"next":null,"prev":null}}`,
 	"/v9/projects/prj_2/domains?limit=100": `{"domains":[],"pagination":{"count":0,"next":null,"prev":null}}`,
+	"/v13/deployments/dpl_1":               `{"nodeVersion":"18.x","projectSettings":{"nodeVersion":"24.x"}}`,
 	"/v1/projects/prj_1/env/e1":            `{"type":"plain","value":"https://api.example.com/${id}"}`,
 	"/v1/projects/prj_1/env/e2":            `{"type":"encrypted","value":"production-key","decrypted":true}`,
 	"/v1/projects/prj_1/env/e4":            `{"type":"encrypted","value":"","decrypted":true}`,
@@ -135,6 +136,7 @@ func TestImportVercelReports(t *testing.T) {
 		"  Repository     acme/Shop main apps/web\n",
 		"  App            acme/shop/web\n",
 		"  Recipe         Next.js\n",
+		"  Node.js        18\n",
 		"  Domain         shop.example.com\n",
 		"  Missing value  STRIPE_KEY (production)\n",
 		"  Missing value  STRIPE_KEY (staging, preview)\n",
@@ -199,7 +201,7 @@ func TestImportVercelCreates(t *testing.T) {
 	var want map[string]any
 	json.Unmarshal([]byte(`{"slug":"web","previews":true,"mainLevel":"PROD",
 		"source":{"import":{"repository":"acme/Shop","branch":"main","rootDirectory":"apps/web"}},
-		"images":[{"name":"app","buildCommand":"pnpm build:web","buildArgs":[{"name":"NODE_VERSION","value":"24"}]}],
+		"images":[{"name":"app","buildCommand":"pnpm build:web","buildArgs":[{"name":"NODE_VERSION","value":"18"}]}],
 		"variables":[
 			{"key":"API_URL","secret":false,"value":"https://api.example.com/\\${id}","note":"The shop API","target":{"levels":["PRODUCTION","STAGING","PREVIEW","DEVELOPMENT"]}},
 			{"key":"API_KEY","secret":true,"value":"production-key","target":{"levels":["PRODUCTION"]}},
@@ -244,6 +246,16 @@ func TestImportVercelRefusesAMissingFolder(t *testing.T) {
 	console.start(t)
 	report, err := run(t, "", "import", "vercel", "web", "--scope", "acme-vercel", "--team", "acme")
 	if err != nil || !strings.Contains(report, "Folder apps/web does not exist on branch main of acme/Shop") {
+		t.Fatalf("%v\n%s", err, report)
+	}
+}
+
+func TestImportVercelRefusesNextWithoutAStandaloneServer(t *testing.T) {
+	fakeVercel(t, vercelAnswers)
+	console := &fakeConsole{manifest: `{"dependencies":{"next":"10.0.5"}}`, project: "null"}
+	console.start(t)
+	report, err := run(t, "", "import", "vercel", "web", "--scope", "acme-vercel", "--team", "acme")
+	if err != nil || !strings.Contains(report, "Next.js 10 makes no standalone server") {
 		t.Fatalf("%v\n%s", err, report)
 	}
 }

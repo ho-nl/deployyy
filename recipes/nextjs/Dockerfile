@@ -17,7 +17,7 @@
 # run under Pod Security Standard `restricted` (docs/PSS-RESTRICTED.md).
 #
 # Build-args (the hosted build resolves them): NODE_VERSION from package.json
-# `engines.node` or .nvmrc (20, 22 or 24); DEPLOYYY_BUILD_ID, the commit sha,
+# `engines.node` or .nvmrc (20, 22 or 24), or from the build arguments of the app; DEPLOYYY_BUILD_ID, the commit sha,
 # which becomes the Next build id unless the project sets generateBuildId;
 # DEPLOYYY_APP_DIR, the root directory of the app inside its workspace. With
 # DEPLOYYY_APP_DIR the build context is the root of the workspace (pnpm, Yarn or
@@ -58,7 +58,8 @@ ARG FORCE_COLOR=1
 ARG DEPLOYYY_APP_DIR=.
 ENV NEXT_TELEMETRY_DISABLED=1 COREPACK_ENABLE_DOWNLOAD_PROMPT=0 CI=1
 WORKDIR /app
-RUN corepack enable
+# Node.js 25 and later ship without corepack.
+RUN command -v corepack >/dev/null || npm install --global --no-audit --no-fund corepack@0.34.0; corepack enable
 # The whole tree first: workspaces, patch-package patches, .yarn/ releases
 # and postinstall code generation (GraphCommerce) all need more than the
 # lockfile, and a partial copy fails in ways that are hard to see.

@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -26,6 +27,9 @@ type vercelProject struct {
 	CommandForIgnoringBuildStep                                                          string
 	SSOProtection, PasswordProtection                                                    any
 	Link                                                                                 *struct{ Type, Org, Repo, ProductionBranch string }
+	Targets                                                                              struct {
+		Production *struct{ ID string }
+	}
 }
 
 // A variable of a project (/v10/projects/{id}/env), or a variable that several projects of a team share (/v1/env).
@@ -65,7 +69,9 @@ type vercelImport struct {
 	projectSlug, slug string
 	app               map[string]any
 	recipe            string
-	variables         []importedVariable
+	// The Node.js major version that production runs on Vercel.
+	node      string
+	variables []importedVariable
 	// The variables without a readable value, one per level that needs a value.
 	missing []importedVariable
 	domains []string
@@ -95,6 +101,7 @@ var levelNames = map[string]string{"PRODUCTION": "production", "STAGING": "stagi
 var (
 	staticExport    = regexp.MustCompile(`\boutput\s*:\s*['"\x60]export['"\x60]`)
 	ownCacheHandler = regexp.MustCompile(`\bcacheHandlers?\s*:`)
+	firstNumber     = regexp.MustCompile(`\d+`)
 	notInSlug       = regexp.MustCompile(`[^a-z0-9]+`)
 	dotEnvLine      = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?([A-Za-z_][\w.-]*)[ \t]*=[ \t]*("(?:\\[\s\S]|[^"\\])*"|'[^']*'|[^\r\n]*)`)
 )
@@ -172,7 +179,7 @@ With --create, the command creates one app for each named project. An import wit
 
   repository      A GitHub repository. The Deployyy GitHub App needs access to the repository.
   project, app    The project has the name of the repository, or --project. The app has the name of the Vercel project. Vercel projects of one repository become apps of one project. An app that exists stays as it is.
-  build           The install command, the build command, the root directory, the output directory and the Node.js version.
+  build           The install command, the build command, the root directory, the output directory and the Node.js version that production runs on Vercel.
   variables       Production values reach production. Preview values reach staging and previews. Development values reach development. A value of a Git branch reaches that branch. Variables that Vercel projects share are included. Each value is a secret, except a value of the Vercel type "plain".
   domains         The app gets each production domain. The site stays on Vercel until the DNS record of the domain changes: the Domains section of the app settings lists each record. The address on deployyy.app stays the primary domain.
 
@@ -254,7 +261,7 @@ The command calls the Vercel CLI, which keeps the sign-in at Vercel: npm install
 						err = one.readDomains(ctx, scope)
 					}
 					if err == nil {
-						err = one.readCode(ctx, target.Team.ID)
+						err = one.readCode(ctx, scope, target.Team.ID)
 					}
 					if err != nil {
 						failures[index] = fmt.Errorf("%s: %w", project.Name, err)
@@ -438,7 +445,7 @@ func (one *vercelImport) readDomains(ctx context.Context, scope string) error {
 }
 
 // readCode reads the recipe of the repository and the files that decide what Deployyy runs, and fills the app.
-func (one *vercelImport) readCode(ctx context.Context, teamID string) error {
+func (one *vercelImport) readCode(ctx context.Context, scope, teamID string) error {
 	project := one.project
 	if project.Link == nil {
 		one.refusal = "The Vercel project has no Git repository"
@@ -564,6 +571,28 @@ func (one *vercelImport) readCode(ctx context.Context, teamID string) error {
 		}
 	}
 
+	if major := firstNumber.FindString(manifest.Dependencies["next"]); len(major) > 0 && len(major) < 3 {
+		if number, _ := strconv.Atoi(major); number < 12 {
+			one.refusal = "Next.js " + major + " makes no standalone server. Upgrade the code to Next.js 12.2 or later"
+			return nil
+		}
+	}
+
+	// A deployment holds a nodeVersion when engines.node of its code decided the version. Else the settings of the deployment decided.
+	if production := project.Targets.Production; production != nil {
+		deployment, err := vercelAPI[struct {
+			NodeVersion     string
+			ProjectSettings struct{ NodeVersion string }
+		}](ctx, scope, "/v13/deployments/"+production.ID)
+		if err != nil {
+			return err
+		}
+		one.node = cmp.Or(deployment.NodeVersion, deployment.ProjectSettings.NodeVersion)
+	} else if manifest.Engines.Node == "" {
+		one.node = project.NodeVersion
+	}
+	one.node = strings.TrimSuffix(one.node, ".x")
+
 	images, processes := []map[string]any{}, []map[string]any{}
 	for _, image := range options.Node.AppCreationOptions.Images {
 		if !slices.Contains(image.Traits, "NODE") {
@@ -593,13 +622,8 @@ func (one *vercelImport) readCode(ctx context.Context, teamID string) error {
 				one.notes = append(one.notes, "package.json has no start script: add a start script or an output directory")
 			}
 		}
-		// Vercel reads engines.node first, then the setting of the project. The build of Deployyy reads engines.node too.
-		if major := strings.TrimSuffix(project.NodeVersion, ".x"); manifest.Engines.Node == "" && major != "" {
-			if slices.Contains([]string{"20", "22", "24"}, major) {
-				choices["buildArgs"] = []map[string]string{{"name": "NODE_VERSION", "value": major}}
-			} else {
-				one.notes = append(one.notes, "Vercel builds with Node.js "+major+". Deployyy builds with 20, 22 or 24")
-			}
+		if one.node != "" {
+			choices["buildArgs"] = []map[string]string{{"name": "NODE_VERSION", "value": one.node}}
 		}
 		if len(choices) > 1 {
 			images = append(images, choices)
@@ -666,6 +690,9 @@ func (one *vercelImport) print(team string) {
 	}
 	if one.recipe != "" {
 		fmt.Printf("  Recipe         %s\n", one.recipe)
+	}
+	if one.node != "" {
+		fmt.Printf("  Node.js        %s\n", one.node)
 	}
 	fmt.Printf("  Variables      %d\n", len(one.variables))
 	for _, domain := range one.domains {

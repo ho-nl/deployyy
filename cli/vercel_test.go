@@ -1,14 +1,19 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
+	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -45,14 +50,23 @@ esac
 // fakeConsole answers the GraphQL calls of the import and keeps the inputs of the mutations.
 type fakeConsole struct {
 	config, manifest, project string
-	noFolder                  bool
-	inputs                    map[string][]any
+	// The branches that hold the root directory, and the default branch.
+	branches []string
+	fallback string
+	reads    int
+	inputs   map[string][]any
 }
 
 func (console *fakeConsole) start(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("DEPLOYYY_TOKEN", "token")
 	console.inputs = map[string][]any{}
+	if console.branches == nil {
+		console.branches = []string{"main", "beta", "test"}
+	}
+	step := waitStep
+	waitStep = time.Millisecond
+	t.Cleanup(func() { waitStep = step })
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
 			Query     string
@@ -68,10 +82,44 @@ func (console *fakeConsole) start(t *testing.T) {
 			mutation("projectCreate", `{"data":{"projectCreate":{"app":{"id":"app-1"}}}}`)
 		case strings.Contains(request.Query, "appCreate("):
 			mutation("appCreate", `{"data":{"appCreate":{"app":{"id":"app-2"}}}}`)
-		case strings.Contains(request.Query, "domainTemplateAdd("):
-			mutation("domainTemplateAdd", `{"errors":[{"message":"Another app holds shop.example.com"}]}`)
+		case strings.Contains(request.Query, "appEnvironmentCreate("):
+			mutation("appEnvironmentCreate", `{"data":{"appEnvironmentCreate":{"app":{"id":"app-1"}}}}`)
+		case strings.Contains(request.Query, "domainAdd("):
+			host := request.Variables["host"].(string)
+			console.inputs["domainAdd"] = append(console.inputs["domainAdd"], request.Variables["entry"].(string)+" "+host)
+			if host == "held.example.com" {
+				io.WriteString(w, `{"errors":[{"message":"Another app holds held.example.com"}]}`)
+				return
+			}
+			io.WriteString(w, `{"data":{"domainAdd":{"domains":[{"id":"id-of-`+host+`","host":"`+host+`"}]}}}`)
+		case strings.Contains(request.Query, "domainUpdate("):
+			console.inputs["domainUpdate"] = append(console.inputs["domainUpdate"], request.Variables)
+			io.WriteString(w, `{"data":{"domainUpdate":{"id":"entry"}}}`)
+		case strings.Contains(request.Query, "environmentCreationOptions"):
+			// The platform reads the branches a moment after the create.
+			console.reads++
+			if console.reads == 1 {
+				io.WriteString(w, `{"data":{"node":{"environmentCreationOptions":{"branches":[]}}}}`)
+				return
+			}
+			io.WriteString(w, `{"data":{"node":{"environmentCreationOptions":{"branches":["beta","test"]}}}}`)
+		case strings.Contains(request.Query, "environments(filter"):
+			io.WriteString(w, `{"data":{"node":{"environments":{"nodes":[{"entries":[{"id":"admin","platformHosts":false},{"id":"web-of-`+request.Variables["branch"].(string)+`","platformHosts":true}]}]}}}}`)
+		case strings.Contains(request.Query, "folderHead"):
+			fallback := cmp.Or(console.fallback, "main")
+			facts := map[string]any{"defaultBranchRef": map[string]string{"name": fallback}}
+			fact := func(key, branch string) {
+				if slices.Contains(console.branches, branch) {
+					facts["folder"+key], facts["code"+key] = map[string]string{"__typename": "GitHub_Tree"}, map[string]string{"name": "GraphCommerce 10"}
+				}
+			}
+			fact("Head", fallback)
+			for index := 0; request.Variables[fmt.Sprintf("branch%d", index)] != nil; index++ {
+				fact(strconv.Itoa(index), request.Variables[fmt.Sprintf("branch%d", index)].(string))
+			}
+			json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"viewer": map[string]any{"githubRepository": facts}}})
 		case strings.Contains(request.Query, "githubRepository"):
-			if request.Variables["ts"] != "main:apps/web/next.config.ts" {
+			if !strings.HasSuffix(request.Variables["ts"].(string), ":apps/web/next.config.ts") {
 				t.Errorf("config address: %v", request.Variables["ts"])
 			}
 			text := func(value string) any {
@@ -80,14 +128,9 @@ func (console *fakeConsole) start(t *testing.T) {
 				}
 				return map[string]string{"text": value}
 			}
-			folder := map[string]any{"entries": []any{}}
-			if console.noFolder {
-				folder = nil
-			}
 			json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"viewer": map[string]any{"githubRepository": map[string]any{
-				"application": map[string]string{"name": "GraphCommerce 10"},
-				"folder":      folder,
-				"configTS":    text(console.config), "package": text(console.manifest),
+				"folder":   map[string]any{"entries": []any{}},
+				"configTS": text(console.config), "package": text(console.manifest),
 				"vercel": text(`{"crons":[{"path":"/api/cron","schedule":"0 5 * * *"}],"redirects":[]}`),
 			}}}})
 		case strings.Contains(request.Query, "appCreationOptions"):
@@ -109,27 +152,35 @@ func (console *fakeConsole) start(t *testing.T) {
 var vercelAnswers = map[string]string{
 	"/v2/teams?limit=100": `{"teams":[{"slug":"acme-vercel","name":"Acme"}]}`,
 	"/v10/projects?limit=100": `{"projects":[
-		{"id":"prj_1","name":"web","framework":"nextjs","buildCommand":"pnpm build:web","installCommand":null,"outputDirectory":null,"rootDirectory":"apps/web","nodeVersion":"24.x","targets":{"production":{"id":"dpl_1"}},"link":{"type":"github","org":"acme","repo":"Shop","productionBranch":"main"}},
+		{"id":"prj_1","name":"web","framework":"nextjs","buildCommand":"pnpm build:web","installCommand":null,"outputDirectory":null,"rootDirectory":"apps/web","nodeVersion":"24.x","targets":{"production":{"id":"dpl_1","meta":{"githubCommitRef":"main"}}},"link":{"type":"github","org":"acme","repo":"Shop","productionBranch":"main"}},
 		{"id":"prj_2","name":"lab","framework":null,"nodeVersion":"24.x","link":{"type":"gitlab"}}],"pagination":{"count":2,"next":null,"prev":null}}`,
 	"/v10/projects/prj_1/env": `{"envs":[
 		{"id":"e1","key":"API_URL","type":"plain","target":["production","preview","development"],"comment":"The shop API"},
 		{"id":"e2","key":"API_KEY","type":"encrypted","value":"ciphertext","target":["production"]},
 		{"id":"e3","key":"STRIPE_KEY","type":"sensitive","target":["production","preview"]},
 		{"id":"e4","key":"FLAG","type":"encrypted","target":"preview","gitBranch":"beta"},
+		{"id":"e6","key":"TOKEN","type":"sensitive","target":[],"customEnvironmentIds":["env_1"]},
+		{"id":"e7","key":"MODE","type":"plain","target":[],"customEnvironmentIds":["env_1"]},
+		{"id":"e8","key":"OLD","type":"sensitive","target":["preview"],"gitBranch":"gone"},
 		{"id":"e5","key":"VERCEL_URL","type":"system","target":["production"]}]}`,
 	"/v1/env?projectId=prj_1": `{"data":[
 		{"id":"s1","key":"API_KEY","type":"encrypted","target":["production","preview"]}],"pagination":{"count":1,"next":null,"prev":null}}`,
 	"/v9/projects/prj_1/domains?limit=100": `{"domains":[
-		{"name":"web.vercel.app","verified":true},{"name":"shop.example.com","verified":true},
+		{"name":"web.vercel.app","verified":true},{"name":"held.example.com","verified":true},{"name":"shop.example.com","verified":true},
+		{"name":"beta.example.com","gitBranch":"beta","verified":true},{"name":"gone.example.com","gitBranch":"gone","verified":true},
+		{"name":"test.example.com","customEnvironmentId":"env_1","verified":true},
 		{"name":"www.example.com","redirect":"shop.example.com","verified":true}],"pagination":{"count":3,"next":null,"prev":null}}`,
-	"/v10/projects/prj_2/env":              `{"envs":[]}`,
-	"/v1/env?projectId=prj_2":              `{"data":[],"pagination":{"count":0,"next":null,"prev":null}}`,
-	"/v9/projects/prj_2/domains?limit=100": `{"domains":[],"pagination":{"count":0,"next":null,"prev":null}}`,
-	"/v13/deployments/dpl_1":               `{"nodeVersion":"18.x","projectSettings":{"nodeVersion":"24.x"}}`,
-	"/v1/projects/prj_1/env/e1":            `{"type":"plain","value":"https://api.example.com/${id}"}`,
-	"/v1/projects/prj_1/env/e2":            `{"type":"encrypted","value":"production-key","decrypted":true}`,
-	"/v1/projects/prj_1/env/e4":            `{"type":"encrypted","value":"","decrypted":true}`,
-	"/v1/env/s1":                           `{"type":"encrypted","value":"shared-key","decrypted":true}`,
+	"/v9/projects/prj_1/custom-environments": `{"environments":[{"id":"env_1","slug":"test","type":"preview","branchMatcher":{"type":"equals","pattern":"test"}}]}`,
+	"/v9/projects/prj_2/custom-environments": `{"environments":[]}`,
+	"/v1/projects/prj_1/env/e7":              `{"type":"plain","value":"test"}`,
+	"/v10/projects/prj_2/env":                `{"envs":[]}`,
+	"/v1/env?projectId=prj_2":                `{"data":[],"pagination":{"count":0,"next":null,"prev":null}}`,
+	"/v9/projects/prj_2/domains?limit=100":   `{"domains":[],"pagination":{"count":0,"next":null,"prev":null}}`,
+	"/v13/deployments/dpl_1":                 `{"nodeVersion":"18.x","projectSettings":{"nodeVersion":"24.x"}}`,
+	"/v1/projects/prj_1/env/e1":              `{"type":"plain","value":"https://api.example.com/${id}"}`,
+	"/v1/projects/prj_1/env/e2":              `{"type":"encrypted","value":"production-key","decrypted":true}`,
+	"/v1/projects/prj_1/env/e4":              `{"type":"encrypted","value":"","decrypted":true}`,
+	"/v1/env/s1":                             `{"type":"encrypted","value":"shared-key","decrypted":true}`,
 }
 
 // The report names the missing values, the domains and what stays at Vercel. The report reads no value and writes nothing.
@@ -143,14 +194,17 @@ func TestImportVercelReports(t *testing.T) {
 	}
 	for _, line := range []string{
 		"  Repository     acme/Shop\n",
-		"  Branch         main (production)\n",
 		"  Root directory apps/web\n",
 		"  App            acme/shop/web\n",
-		"  Application    GraphCommerce 10\n",
 		"  Node.js        18\n",
-		"  Domain         shop.example.com\n",
+		"  Production     main (GraphCommerce 10)\n                 held.example.com\n                 shop.example.com\n                 www.example.com, redirect to shop.example.com\n",
+		"  Staging        test (GraphCommerce 10)\n                 test.example.com\n",
+		"  Staging        beta (GraphCommerce 10)\n                 beta.example.com\n",
+		"  Missing value  TOKEN (branch test)\n",
+		"  Note           OLD of branch gone is a Secret: add the value after the import\n",
+		"  Note           Folder apps/web does not exist on branch gone of acme/Shop: the environment is not imported\n",
 		"  Missing value  STRIPE_KEY (production)\n",
-		"  Missing value  STRIPE_KEY (staging, preview)\n",
+		"  Missing value  STRIPE_KEY (staging and preview)\n",
 		"  Note           Cron job /api/cron (0 5 * * *) is not imported\n",
 		"  Note           vercel.json sets redirects, which Deployyy does not read\n",
 		"  Refused        Deployyy imports from GitHub. The code of the project is at gitlab\n",
@@ -171,12 +225,14 @@ func TestImportVercelCreatesNothingWhileBlocked(t *testing.T) {
 	console.start(t)
 	values := filepath.Join(t.TempDir(), "values.env")
 	os.WriteFile(values, []byte("STRIPE_KEY=sk_live\n"), 0o600)
+	tokens := filepath.Join(t.TempDir(), "test.env")
+	os.WriteFile(tokens, []byte("TOKEN=token\n"), 0o600)
 	pulled := filepath.Join(t.TempDir(), "pulled.env")
 	os.WriteFile(pulled, []byte("STRIPE_KEY=\"[SENSITIVE]\"\n"), 0o600)
-	arguments := []string{"import", "vercel", "web", "--vercel-team", "acme-vercel", "--team", "acme", "--create", "--production-env", values, "--preview-env"}
+	arguments := []string{"import", "vercel", "web", "--vercel-team", "acme-vercel", "--team", "acme", "--create", "--production-env", values, "--branch-env", "test=" + tokens, "--preview-env"}
 
 	output, err := run(t, "", append(arguments, pulled)...)
-	if err == nil || strings.Contains(output, "STRIPE_KEY (production)") || !strings.Contains(output, "STRIPE_KEY (staging, preview)") {
+	if err == nil || strings.Contains(output, "STRIPE_KEY (production)") || !strings.Contains(output, "STRIPE_KEY (staging and preview)") {
 		t.Errorf("a missing preview value: %v\n%s", err, output)
 	}
 	console.config = `const config = { output: "export" }`
@@ -193,17 +249,29 @@ func TestImportVercelCreates(t *testing.T) {
 	fakeVercel(t, vercelAnswers)
 	console := &fakeConsole{config: "export default {}", manifest: `{}`, project: "null"}
 	console.start(t)
-	production, preview := filepath.Join(t.TempDir(), "production.env"), filepath.Join(t.TempDir(), "preview.env")
+	production, preview, tokens := filepath.Join(t.TempDir(), "production.env"), filepath.Join(t.TempDir(), "preview.env"), filepath.Join(t.TempDir(), "test.env")
+	os.WriteFile(tokens, []byte("TOKEN=token\n"), 0o600)
 	os.WriteFile(production, []byte("export STRIPE_KEY='sk_live'\n"), 0o600)
 	os.WriteFile(preview, []byte("STRIPE_KEY=sk_test # test mode\n"), 0o600)
-	arguments := []string{"import", "vercel", "web", "--vercel-team", "acme-vercel", "--team", "acme", "--create", "--production-env", production, "--preview-env", preview}
+	arguments := []string{"import", "vercel", "web", "--vercel-team", "acme-vercel", "--team", "acme", "--create", "--production-env", production, "--preview-env", preview, "--branch-env", "test=" + tokens}
 
 	output, err := run(t, "", arguments...)
-	if err != nil || !strings.Contains(output, "/acme/shop/web/~/setup\n") || !strings.Contains(output, "Domain shop.example.com is not added: Another app holds shop.example.com") {
+	if err != nil || !strings.Contains(output, "/acme/shop/web/~/setup\n") || !strings.Contains(output, "Domain held.example.com is not added: Another app holds held.example.com") {
 		t.Fatalf("create: %v\n%s", err, output)
 	}
 	if strings.Contains(output, "sk_live") || strings.Contains(output, "production-key") {
 		t.Errorf("the output holds a value: %s", output)
+	}
+	environments, _ := json.Marshal(console.inputs["appEnvironmentCreate"])
+	if string(environments) != `[{"appId":"app-1","branch":"test","level":"STAGING"},{"appId":"app-1","branch":"beta","level":"STAGING"}]` {
+		t.Errorf("environments: %s", environments)
+	}
+	if hosts := fmt.Sprint(console.inputs["domainAdd"]); hosts != "[web-of-main held.example.com web-of-main shop.example.com web-of-main www.example.com web-of-test test.example.com web-of-beta beta.example.com]" {
+		t.Errorf("domains: %s", hosts)
+	}
+	redirects, _ := json.Marshal(console.inputs["domainUpdate"])
+	if string(redirects) != `[{"id":"id-of-www.example.com","input":{"redirectTo":"id-of-shop.example.com"}}]` {
+		t.Errorf("redirects: %s", redirects)
 	}
 	input := console.inputs["projectCreate"][0].(map[string]any)
 	if input["slug"] != "shop" || input["teamId"] != "team-1" {
@@ -219,6 +287,8 @@ func TestImportVercelCreates(t *testing.T) {
 			{"key":"STRIPE_KEY","secret":true,"value":"sk_live","target":{"levels":["PRODUCTION"]}},
 			{"key":"STRIPE_KEY","secret":true,"value":"sk_test","target":{"levels":["STAGING","PREVIEW"]}},
 			{"key":"FLAG","secret":false,"value":"","target":{"levels":["STAGING","PREVIEW"],"branch":"beta"}},
+			{"key":"TOKEN","secret":true,"value":"token","target":{"levels":["STAGING","PREVIEW"],"branch":"test"}},
+			{"key":"MODE","secret":false,"value":"test","target":{"levels":["STAGING","PREVIEW"],"branch":"test"}},
 			{"key":"API_KEY","secret":true,"value":"shared-key","target":{"levels":["STAGING","PREVIEW"]}}]}`), &want)
 	if !reflect.DeepEqual(input["firstApp"], want) {
 		got, _ := json.MarshalIndent(input["firstApp"], "", "  ")
@@ -311,9 +381,9 @@ func TestImportVercelAsks(t *testing.T) {
 		{"between 1 and 2", "1"},                           // Acme: the teams stand in the order of their names.
 		{"between 0 and 1", "1"}, {"between 0 and 1", "0"}, // web, then the end of the list.
 		{"between 1 and 3", "1"}, // Type each value.
-		{"STRIPE_KEY (production)", "sk_live"}, {"STRIPE_KEY (staging, preview)", ""},
+		{"STRIPE_KEY (production)", "sk_live"}, {"STRIPE_KEY (staging and preview)", ""}, {"TOKEN (branch test)", "token"},
 		{"between 1 and 3", "2"}, // Read a .env file.
-		{".env file of staging and previews", preview},
+		{".env file of staging and preview", preview},
 		{"between 1 and 3", "2"}, // Change names.
 		{"Project of web", "store"}, {"App of web", "front"},
 		{"between 1 and 3", "1"}, // Create.
@@ -350,13 +420,32 @@ func TestImportVercelAsks(t *testing.T) {
 	}
 }
 
-func TestImportVercelRefusesAMissingFolder(t *testing.T) {
+// Production follows another branch when the branch of Vercel lacks the root directory.
+func TestImportVercelProductionBranch(t *testing.T) {
 	fakeVercel(t, vercelAnswers)
-	console := &fakeConsole{noFolder: true, project: "null"}
+	arguments := []string{"import", "vercel", "web", "--vercel-team", "acme-vercel", "--team", "acme"}
+	console := &fakeConsole{branches: []string{}, project: "null"}
 	console.start(t)
-	report, err := run(t, "", "import", "vercel", "web", "--vercel-team", "acme-vercel", "--team", "acme")
-	if err != nil || !strings.Contains(report, "Folder apps/web does not exist on branch main of acme/Shop") {
+	report, err := run(t, "", arguments...)
+	if err != nil || !strings.Contains(report, "  Refused        Folder apps/web does not exist on branch main of acme/Shop\n") {
 		t.Fatalf("%v\n%s", err, report)
+	}
+	console = &fakeConsole{branches: []string{"beta"}, fallback: "beta", project: "null"}
+	console.start(t)
+	report, err = run(t, "", arguments...)
+	if err != nil || strings.Contains(report, "Staging") || !strings.Contains(report, "  Production     beta (GraphCommerce 10)\n") || !strings.Contains(report, "on branch main of acme/Shop: production follows beta\n") || !strings.Contains(report, "beta.example.com\n") {
+		t.Fatalf("%v\n%s", err, report)
+	}
+
+	// The live site comes from another branch: the person picks the branch.
+	answers := maps.Clone(vercelAnswers)
+	answers["/v10/projects?limit=100"] = strings.Replace(answers["/v10/projects?limit=100"], `"githubCommitRef":"main"`, `"githubCommitRef":"beta"`, 1)
+	fakeVercel(t, answers)
+	console = &fakeConsole{project: "null"}
+	console.start(t)
+	report, err = converse(t, [][2]string{{"2. beta (GraphCommerce 10), live on Vercel", "2"}, {"between 1 and 3", "3"}}, arguments...)
+	if err == nil || !strings.Contains(report, "  Production     beta (GraphCommerce 10)") || strings.Contains(report, "production follows") {
+		t.Errorf("%v\n%s", err, report)
 	}
 }
 

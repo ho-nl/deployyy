@@ -437,14 +437,14 @@ func TestImportVercelProductionBranch(t *testing.T) {
 		t.Fatalf("%v\n%s", err, report)
 	}
 
-	// The live site comes from another branch: the person picks the branch.
+	// The live site comes from another branch than the settings of Vercel name.
 	answers := maps.Clone(vercelAnswers)
 	answers["/v10/projects?limit=100"] = strings.Replace(answers["/v10/projects?limit=100"], `"githubCommitRef":"main"`, `"githubCommitRef":"beta"`, 1)
 	fakeVercel(t, answers)
 	console = &fakeConsole{project: "null"}
 	console.start(t)
-	report, err = converse(t, [][2]string{{"2. beta (GraphCommerce 10), live on Vercel", "2"}, {"between 1 and 3", "3"}}, arguments...)
-	if err == nil || !strings.Contains(report, "  Production     beta (GraphCommerce 10)") || strings.Contains(report, "production follows") {
+	report, err = run(t, "", arguments...)
+	if err != nil || strings.Contains(report, "Staging        beta") || !strings.Contains(report, "  Production     beta (GraphCommerce 10)\n") || !strings.Contains(report, "production follows beta\n") {
 		t.Errorf("%v\n%s", err, report)
 	}
 }

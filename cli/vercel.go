@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 
+	"charm.land/bubbles/v2/key"
 	"charm.land/huh/v2"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -32,6 +33,11 @@ type vercelProject struct {
 	Targets                                                                              struct {
 		Production *struct{ ID string }
 	}
+}
+
+// root is the root directory without a slash at its ends. Empty for the root of the repository.
+func (project vercelProject) root() string {
+	return strings.Trim(strings.TrimPrefix(project.RootDirectory, "./"), "/")
 }
 
 // A variable of a project (/v10/projects/{id}/env), or a variable that several projects of a team share (/v1/env).
@@ -70,7 +76,7 @@ type vercelImport struct {
 	// The slugs of the project and the app on Deployyy.
 	projectSlug, slug string
 	app               map[string]any
-	recipe            string
+	application       string
 	// The Node.js major version that production runs on Vercel.
 	node      string
 	variables []importedVariable
@@ -104,6 +110,7 @@ var (
 	staticExport    = regexp.MustCompile(`\boutput\s*:\s*['"\x60]export['"\x60]`)
 	ownCacheHandler = regexp.MustCompile(`\bcacheHandlers?\s*:`)
 	firstNumber     = regexp.MustCompile(`\d+`)
+	githubRemote    = regexp.MustCompile(`(?m)github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?/?$`)
 	notInSlug       = regexp.MustCompile(`[^a-z0-9]+`)
 	dotEnvLine      = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?([A-Za-z_][\w.-]*)[ \t]*=[ \t]*("(?:\\[\s\S]|[^"\\])*"|'[^']*'|[^\r\n]*)`)
 )
@@ -184,7 +191,7 @@ func importCommand() *cobra.Command {
 	vercel := &cobra.Command{
 		Use:   "vercel [<vercel project>...]",
 		Short: "Import Vercel projects",
-		Long: `In a terminal, the command asks for the Vercel team, the Deployyy team, the projects and each missing value. Then the command prints what each new app gets and what stays at Vercel, and creates the apps after a confirmation. A flag or a project name answers its question.
+		Long: `In a terminal, the command asks for the Vercel team, the Deployyy team, the projects and each missing value. Then the command prints what each new app gets and what stays at Vercel, and creates the apps after a confirmation. A flag or a project name answers its question. In a Git repository, the list of projects starts with the projects of that repository.
 
 Without a terminal, such as in a script or a pipe, the command prints that report and creates nothing. Without a project name, the report lists each project of the Vercel team. The report reads no value of a variable.
 
@@ -192,6 +199,7 @@ Without a terminal, such as in a script or a pipe, the command prints that repor
 
   repository      A GitHub repository. The Deployyy GitHub App needs access to the repository.
   project, app    The project has the name of the repository, or --project. The app has the name of the Vercel project. Vercel projects of one repository become apps of one project. An app that exists stays as it is.
+  application     The product and its version in the code of the production branch of Vercel, such as GraphCommerce 10. Another branch, such as canary, follows the version of its own code.
   build           The install command, the build command, the root directory, the output directory and the Node.js version that production runs on Vercel.
   variables       Production values reach production. Preview values reach staging and previews. Development values reach development. A value of a Git branch reaches that branch. Variables that Vercel projects share are included. Each value is a secret, except a value of the Vercel type "plain".
   domains         The app gets each production domain. The site stays on Vercel until the DNS record of the domain changes: the Domains section of the app settings lists each record. The address on deployyy.app stays the primary domain.
@@ -216,7 +224,22 @@ The command calls the Vercel CLI, which keeps the sign-in at Vercel: npm install
 				return errors.New("Without a terminal, the import needs --vercel-team and --team")
 			}
 			ask := func(field huh.Field) error {
-				err := huh.NewForm(huh.NewGroup(field)).WithAccessible(os.Getenv("ACCESSIBLE") != "").RunWithContext(ctx)
+				keys := huh.NewDefaultKeyMap()
+				for _, search := range [][3]*key.Binding{
+					{&keys.Select.Filter, &keys.Select.SetFilter, &keys.Select.ClearFilter},
+					{&keys.MultiSelect.Filter, &keys.MultiSelect.SetFilter, &keys.MultiSelect.ClearFilter},
+				} {
+					search[0].SetHelp("/", "search")
+					search[1].SetHelp("enter", "end search")
+					search[2].SetHelp("esc", "clear search")
+				}
+				keys.MultiSelect.Toggle.SetHelp("space", "select")
+				theme := huh.ThemeFunc(func(dark bool) *huh.Styles {
+					styles := huh.ThemeCharm(dark)
+					styles.Help.ShortKey, styles.Help.ShortDesc = styles.Focused.Option, styles.Focused.Description
+					return styles
+				})
+				err := huh.NewForm(huh.NewGroup(field)).WithKeyMap(keys).WithTheme(theme).WithAccessible(os.Getenv("ACCESSIBLE") != "").RunWithContext(ctx)
 				if errors.Is(err, huh.ErrUserAborted) {
 					return context.Canceled
 				}
@@ -271,11 +294,14 @@ The command calls the Vercel CLI, which keeps the sign-in at Vercel: npm install
 				return err
 			}
 
-			type deployyyTeam struct{ ID, Slug, Name string }
+			type deployyyTeam struct {
+				Slug, Name   string
+				ViewerAccess struct{ MembershipRoles []string }
+			}
 			readTeams := func() ([]deployyyTeam, error) {
 				read, err := query[struct {
 					Viewer *struct{ Teams page[deployyyTeam] }
-				}](ctx, `{ viewer { teams { nodes { id slug name } } } }`, nil)
+				}](ctx, `{ viewer { teams { nodes { slug name viewerAccess { membershipRoles } } } } }`, nil)
 				if err != nil || read.Viewer == nil {
 					return nil, err
 				}
@@ -328,16 +354,24 @@ The command calls the Vercel CLI, which keeps the sign-in at Vercel: npm install
 			}
 			options := []huh.Option[string]{}
 			for _, one := range teams {
-				options = append(options, huh.NewOption(one.Name, one.Slug))
+				// A platform admin reaches each team. The question lists the teams of the person.
+				if len(one.ViewerAccess.MembershipRoles) > 0 {
+					options = append(options, huh.NewOption(one.Name, one.Slug))
+				}
 			}
 			if err := pick("Deployyy team", options, &team); err != nil {
 				return err
 			}
-			target := slices.IndexFunc(teams, func(one deployyyTeam) bool { return one.Slug == team })
-			if target < 0 {
+			target, err := query[struct {
+				Team *struct{ ID string }
+			}](ctx, `query ($team: String!) { team(slug: $team) { id } }`, map[string]any{"team": team})
+			if err != nil {
+				return err
+			}
+			if target.Team == nil {
 				return fmt.Errorf("No team %s", team)
 			}
-			teamID := teams[target].ID
+			teamID := target.Team.ID
 
 			projects := []vercelProject{}
 			for from := ""; ; {
@@ -360,18 +394,40 @@ The command calls the Vercel CLI, which keeps the sign-in at Vercel: npm install
 				}
 			}
 			if interactive && len(names) == 0 {
-				options := []huh.Option[string]{}
-				for _, one := range projects {
-					if one.Link != nil && strings.HasPrefix(one.Link.Type, "github") {
-						options = append(options, huh.NewOption(one.Name+"  "+one.Link.Org+"/"+one.Link.Repo, one.Name))
-					}
-				}
-				if len(options) == 0 {
+				listed := slices.DeleteFunc(slices.Clone(projects), func(one vercelProject) bool {
+					return one.Link == nil || !strings.HasPrefix(one.Link.Type, "github")
+				})
+				if len(listed) == 0 {
 					return fmt.Errorf("Vercel team %s has no project with a GitHub repository", vercelTeam)
 				}
-				slices.SortFunc(options, func(one, other huh.Option[string]) int {
-					return strings.Compare(strings.ToLower(one.Key), strings.ToLower(other.Key))
+				// The projects of the repository of the current folder stand first and are selected.
+				// Below the root directory of a project, only that project is selected.
+				remotes, _ := exec.CommandContext(ctx, "git", "config", "--get-regexp", `^remote\..*\.url$`).Output()
+				folder, _ := exec.CommandContext(ctx, "git", "rev-parse", "--show-prefix").Output()
+				ranks, width := map[string]int{}, 0
+				for _, one := range listed {
+					width = max(width, len(one.Name))
+					for _, remote := range githubRemote.FindAllStringSubmatch(string(remotes), -1) {
+						if strings.EqualFold(remote[1], one.Link.Org+"/"+one.Link.Repo) {
+							ranks[one.Name] = 1
+							if root := one.root(); root != "" && strings.HasPrefix(string(folder), root+"/") {
+								ranks[one.Name] = 2
+							}
+							break
+						}
+					}
+				}
+				slices.SortFunc(listed, func(one, other vercelProject) int {
+					return cmp.Or(ranks[other.Name]-ranks[one.Name], strings.Compare(strings.ToLower(one.Name), strings.ToLower(other.Name)))
 				})
+				options := []huh.Option[string]{}
+				for _, one := range listed {
+					rank := ranks[one.Name]
+					if rank > 0 && rank == ranks[listed[0].Name] {
+						names = append(names, one.Name)
+					}
+					options = append(options, huh.NewOption(strings.TrimSpace(fmt.Sprintf("%-*s  %s/%s  %s", width, one.Name, one.Link.Org, one.Link.Repo, one.root())), one.Name))
+				}
 				field := huh.NewMultiSelect[string]().Title("Vercel projects").Options(options...).Height(min(len(options), 15) + 2).Value(&names).
 					Validate(func(names []string) error {
 						if len(names) == 0 {
@@ -554,12 +610,12 @@ func (one *vercelImport) fill(read func(importedVariable) string) {
 // askMissing asks for the missing values of the project. A skipped project keeps its missing values.
 func (one *vercelImport) askMissing(ask func(huh.Field) error) error {
 	for len(one.missing) > 0 {
-		source := ""
-		title := fmt.Sprintf("%s: %d missing values", one.project.Name, len(one.missing))
-		if len(one.missing) == 1 {
-			title = one.project.Name + ": 1 missing value"
+		source, lines := "", []string{}
+		for _, variable := range one.missing {
+			lines = append(lines, variable.name())
 		}
-		if err := ask(huh.NewSelect[string]().Title(title).Description("Vercel does not return a variable of the type Secret").Options(
+		lines = append(lines, "", "The Vercel CLI cannot download the value of a Secret variable")
+		if err := ask(huh.NewSelect[string]().Title("Missing values of "+one.project.Name).Description(strings.Join(lines, "\n")).Options(
 			huh.NewOption("Type each value", "type"),
 			huh.NewOption("Read a .env file", "file"),
 			huh.NewOption("Skip "+one.project.Name, "skip"),
@@ -616,9 +672,6 @@ func (one *vercelImport) askMissing(ask func(huh.Field) error) error {
 					return values[variable.Key]
 				})
 			}
-		}
-		for _, variable := range one.missing {
-			fmt.Printf("  Missing value  %s\n", variable.name())
 		}
 	}
 	return nil
@@ -736,7 +789,7 @@ func (one *vercelImport) readDomains(ctx context.Context, vercelTeam string) err
 			case domain.Redirect != "":
 				one.notes = append(one.notes, fmt.Sprintf("Domain %s redirects to %s: add the redirect after the import", domain.Name, domain.Redirect))
 			case domain.GitBranch != "" || domain.CustomEnvironmentID != "":
-				one.notes = append(one.notes, fmt.Sprintf("Domain %s belongs to %s: add the domain after the import", domain.Name, cmp.Or(domain.GitBranch, "a custom environment")))
+				one.notes = append(one.notes, fmt.Sprintf("Domain %s belongs to %s: add the domain after the import", domain.Name, map[bool]string{true: "branch " + domain.GitBranch, false: "a custom environment"}[domain.GitBranch != ""]))
 			case !domain.Verified:
 				one.notes = append(one.notes, fmt.Sprintf("Domain %s is not verified at Vercel and is not imported", domain.Name))
 			default:
@@ -761,7 +814,7 @@ func (one *vercelImport) readCode(ctx context.Context, vercelTeam, teamID string
 		one.refusal = "Deployyy imports from GitHub. The code of the project is at " + project.Link.Type
 		return nil
 	}
-	repository, branch, root := project.Link.Org+"/"+project.Link.Repo, cmp.Or(project.Link.ProductionBranch, "main"), strings.Trim(strings.TrimPrefix(project.RootDirectory, "./"), "/")
+	repository, branch, root := project.Link.Org+"/"+project.Link.Repo, cmp.Or(project.Link.ProductionBranch, "main"), project.root()
 	source := map[string]any{"import": map[string]any{"repository": repository, "branch": branch, "rootDirectory": root}}
 	at := func(file string) string {
 		if root == "" {
@@ -773,13 +826,15 @@ func (one *vercelImport) readCode(ctx context.Context, vercelTeam, teamID string
 	read, err := query[struct {
 		Viewer *struct {
 			GitHubRepository *struct {
+				Application                                               *struct{ Name string }
 				Folder                                                    *struct{ Entries []struct{ Name string } }
 				Package, Vercel, ConfigJS, ConfigMJS, ConfigTS, ConfigMTS *blob
 			}
 		}
-	}](ctx, `query ($repository: String!, $folder: String!, $package: String!, $vercel: String!, $js: String!, $mjs: String!, $ts: String!, $mts: String!) {
+	}](ctx, `query ($repository: String!, $branch: String!, $root: String!, $folder: String!, $package: String!, $vercel: String!, $js: String!, $mjs: String!, $ts: String!, $mts: String!) {
   viewer {
     githubRepository(nameWithOwner: $repository) {
+      application(rootDirectory: $root, branch: $branch) { name }
       folder: object(expression: $folder) { ... on GitHub_Tree { entries { name } } }
       package: object(expression: $package) { ... on GitHub_Blob { text } }
       vercel: object(expression: $vercel) { ... on GitHub_Blob { text } }
@@ -789,7 +844,7 @@ func (one *vercelImport) readCode(ctx context.Context, vercelTeam, teamID string
       configMTS: object(expression: $mts) { ... on GitHub_Blob { text } }
     }
   }
-}`, map[string]any{"repository": repository, "folder": at(""), "package": at("package.json"), "vercel": at("vercel.json"), "js": at("next.config.js"), "mjs": at("next.config.mjs"), "ts": at("next.config.ts"), "mts": at("next.config.mts")})
+}`, map[string]any{"repository": repository, "branch": branch, "root": root, "folder": at(""), "package": at("package.json"), "vercel": at("vercel.json"), "js": at("next.config.js"), "mjs": at("next.config.mjs"), "ts": at("next.config.ts"), "mts": at("next.config.mts")})
 	if err != nil {
 		one.refusal = "The code of " + repository + " is not readable: " + err.Error()
 		return nil
@@ -854,7 +909,11 @@ func (one *vercelImport) readCode(ctx context.Context, vercelTeam, teamID string
 		one.refusal = "No recipe runs the code in " + repository
 		return nil
 	}
-	one.recipe = options.Node.AppCreationOptions.Recipe.DisplayName
+	// The application names the release line of the code, such as GraphCommerce 10.
+	one.application = options.Node.AppCreationOptions.Recipe.DisplayName
+	if code.Application != nil {
+		one.application = code.Application.Name
+	}
 
 	var manifest struct {
 		Dependencies, DevDependencies map[string]string
@@ -989,13 +1048,19 @@ func (one *vercelImport) readCode(ctx context.Context, vercelTeam, teamID string
 func (one *vercelImport) print(team string) {
 	fmt.Printf("%s\n", one.project.Name)
 	if one.project.Link != nil {
-		fmt.Printf("  Repository     %s\n", strings.Trim(strings.Join([]string{one.project.Link.Org + "/" + one.project.Link.Repo, one.project.Link.ProductionBranch, one.project.RootDirectory}, " "), " /"))
+		fmt.Printf("  Repository     %s/%s\n", one.project.Link.Org, one.project.Link.Repo)
+		if one.project.Link.ProductionBranch != "" {
+			fmt.Printf("  Branch         %s (production)\n", one.project.Link.ProductionBranch)
+		}
+		if root := one.project.root(); root != "" {
+			fmt.Printf("  Root directory %s\n", root)
+		}
 	}
 	if one.slug != "" {
 		fmt.Printf("  App            %s/%s/%s\n", team, one.projectSlug, one.slug)
 	}
-	if one.recipe != "" {
-		fmt.Printf("  Recipe         %s\n", one.recipe)
+	if one.application != "" {
+		fmt.Printf("  Application    %s\n", one.application)
 	}
 	if one.node != "" {
 		fmt.Printf("  Node.js        %s\n", one.node)

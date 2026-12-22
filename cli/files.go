@@ -84,6 +84,23 @@ With one argument and --path, the CLI uploads one file to the Files area, such a
 				fmt.Println(id)
 				return nil
 			}
+			found, err := projectQuery[struct {
+				FileLocations []struct{ Folders []string }
+			}](ctx, upload.project, ", $location: String!", `fileLocations(name: $location) {
+              folders
+            }`, map[string]any{"location": location})
+			if err != nil {
+				return err
+			}
+			if len(found.FileLocations) != 1 {
+				return fmt.Errorf("The project %s has no location %s. deployyy files ls lists the locations", upload.project, location)
+			}
+			// An upload to a parent of a folder can bring the folder in its source.
+			if folders := found.FileLocations[0].Folders; path != "" && len(folders) > 0 && !slices.ContainsFunc(folders, func(folder string) bool {
+				return strings.HasPrefix(path+"/", folder+"/") || strings.HasPrefix(folder, path+"/")
+			}) {
+				return fmt.Errorf("The location %s holds the folders %s. The path %s is outside these folders", location, strings.Join(folders, ", "), path)
+			}
 			verb := "copy"
 			if upload.mirror {
 				verb = "sync"

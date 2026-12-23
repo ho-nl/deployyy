@@ -51,10 +51,12 @@ esac
 type fakeConsole struct {
 	config, manifest, project string
 	// The branches that hold the root directory, and the default branch.
-	branches []string
-	fallback string
-	reads    int
-	inputs   map[string][]any
+	branches          []string
+	fallback          string
+	connectionEntries []string
+	connections       []connectionOption
+	reads             int
+	inputs            map[string][]any
 }
 
 // checkVariables checks that each branch variable targets staging or preview alone, matching the operator rule.
@@ -151,7 +153,21 @@ func (console *fakeConsole) start(t *testing.T) {
 				"vercel": text(`{"crons":[{"path":"/api/cron","schedule":"0 5 * * *"}],"redirects":[]}`),
 			}}}})
 		case strings.Contains(request.Query, "appCreationOptions"):
-			io.WriteString(w, `{"data":{"node":{"appCreationOptions":{"recipe":{"name":"nextjs","displayName":"Next.js"},"images":[{"name":"app","traits":["NODE"],"staticOutput":false}],"processes":[{"name":"web","kind":"WEB","traits":["NODE"]}]}}}}`)
+			entries := console.connectionEntries
+			if entries == nil {
+				entries = []string{}
+			}
+			conns := console.connections
+			if conns == nil {
+				conns = []connectionOption{}
+			}
+			json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"node": map[string]any{"appCreationOptions": map[string]any{
+				"recipe":            map[string]any{"name": "nextjs", "displayName": "Next.js"},
+				"images":            []map[string]any{{"name": "app", "traits": []string{"NODE"}, "staticOutput": false}},
+				"processes":         []map[string]any{{"name": "web", "kind": "WEB", "traits": []string{"NODE"}}},
+				"connectionEntries": entries,
+				"connections":       conns,
+			}}}})
 		case strings.Contains(request.Query, "projects(filter"):
 			io.WriteString(w, `{"data":{"team":{"projects":{"nodes":[{"slug":"demos","displayName":"Demo shops"}]}}}}`)
 		case strings.Contains(request.Query, "project(team"):
@@ -489,5 +505,59 @@ func TestImportVercelRefusesNextWithoutAStandaloneServer(t *testing.T) {
 	report, err := run(t, "", "import", "vercel", "web", "--vercel-team", "acme-vercel", "--team", "acme")
 	if err != nil || !strings.Contains(report, "Next.js 10 makes no standalone server") {
 		t.Fatalf("%v\n%s", err, report)
+	}
+}
+
+func TestImportVercelGatewayConnection(t *testing.T) {
+	fakeVercel(t, vercelAnswers)
+	m2 := connectionOption{
+		Name:          "magento",
+		Entry:         "storefront",
+		Branches:      []string{"m2-246", "m2-247"},
+		DefaultBranch: "m2-246",
+	}
+	m2.App.ID = "gid://deployyy/App/demos-magento"
+	m2.App.Slug = "magento"
+	m2.App.DisplayName = "magento"
+	m2.App.Project.Slug = "demos"
+	m2.App.Project.DisplayName = "Demo shops"
+
+	// Non-interactive import into existing project prefills the single same-project gateway.
+	console := &fakeConsole{
+		project:           `{"id":"project-1","apps":{"nodes":[]}}`,
+		connectionEntries: []string{"storefront"},
+		connections:       []connectionOption{m2},
+	}
+	console.start(t)
+	report, err := run(t, "", "import", "vercel", "web", "--vercel-team", "acme-vercel", "--team", "acme", "--project", "demos")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, report)
+	}
+	if !strings.Contains(report, "  Connection     magento / storefront\n") {
+		t.Fatalf("expected prefilled connection in report:\n%s", report)
+	}
+
+	// Interactive import prompts for gateway and fallbackBranch, and sends them in appCreate.
+	output, err := converse(t, [][2]string{
+		{"2. Demo shops (demos)", "2"},
+		{"Link gateway for web", "1"},
+		{"Fallback branch of magento / storefront", "3"},
+		{"between 1 and 3", "1"},
+		{"STRIPE_KEY (production)", "a"},
+		{"STRIPE_KEY (staging and preview)", "b"},
+		{"TOKEN (branch test)", "c"},
+		{"between 1 and 3", "1"},
+	}, "import", "vercel", "web", "--team", "acme")
+	if err != nil || len(console.inputs["appCreate"]) != 1 {
+		t.Fatalf("interactive gateway import: %v\n%s", err, output)
+	}
+	if !strings.Contains(output, "  Connection     magento / storefront (fallback: m2-247)") {
+		t.Fatalf("expected fallback connection in output:\n%s", output)
+	}
+	body, _ := json.Marshal(console.inputs["appCreate"][0])
+	for _, part := range []string{`"appId":"gid://deployyy/App/demos-magento"`, `"name":"magento"`, `"fallbackBranch":"m2-247"`} {
+		if !strings.Contains(string(body), part) {
+			t.Errorf("missing %s in appCreate input: %s", part, body)
+		}
 	}
 }

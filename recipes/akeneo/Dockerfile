@@ -119,7 +119,13 @@ ENV PHP_EXTENSION_OPENTELEMETRY=1 PHP_EXTENSION_EXCIMER=1 OTEL_PHP_AUTOLOAD_ENAB
     OTEL_PHP_PSR3_MODE=inject OTEL_METRICS_EXPORTER=none OTEL_LOGS_EXPORTER=none \
     OTEL_EXPORTER_OTLP_TIMEOUT=1000
 USER root
-RUN apt-get update && apt-get install -y --no-install-recommends mariadb-client \
+# mariadb-client provides the mysql CLI; aspell and its dictionaries are
+# required by Akeneo Data Quality Insights spellcheck (docs.akeneo.com system
+# requirements). libmagickcore extra SVG codecs are already in the base image.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      mariadb-client \
+      aspell aspell-en aspell-nl aspell-de aspell-fr aspell-es \
+      aspell-it aspell-sv aspell-da aspell-pt-br aspell-no \
     && rm -rf /var/lib/apt/lists/*
 # PHP mail() pipes to sendmail-tagged: the setting `sendmail_path` in
 # zz-mailpit-sendmail.ini of fpm and cli. sendmail-tagged relays over SMTP to
@@ -147,8 +153,8 @@ COPY --from=builder --chown=docker:docker /tmp/app/vendor/composer /var/www/html
 COPY --from=builder --chown=docker:docker /tmp/app/vendor/autoload.php /var/www/html/vendor/autoload.php
 WORKDIR /var/www/html
 # Writable runtime directories: shared files live on the file stores mounted at
-# var/file_storage and public/media, while cache and logs stay per pod.
-RUN mkdir -p var/cache var/logs var/file_storage public/media
+# var/file_storage, while cache, logs, uploads and media stay writable.
+RUN mkdir -p var/cache var/logs var/uploads var/file_storage public/media
 RUN rm -f /home/docker/.bash_profile
 # The entrypoint and `php` run with PHP_EXTENSIONS of the build (php-env.sh).
 USER root

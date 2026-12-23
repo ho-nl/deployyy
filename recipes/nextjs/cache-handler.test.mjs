@@ -118,7 +118,10 @@ test('revalidateTag notifies the operator edge-purge endpoint when configured', 
     })
   })
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
-  t.after(() => server.close())
+  t.after(() => {
+    server.closeAllConnections?.()
+    server.close()
+  })
 
   const { port } = server.address()
   process.env.DEPLOYYY_EDGE_PURGE_URL = `http://127.0.0.1:${port}/purge`
@@ -176,4 +179,119 @@ test('inject-next-config disables isrFlushToDisk so Next.js does not write .next
   const cfg = await buildConfig('phase-production-server', { defaultConfig: {} })
   assert.equal(cfg.experimental?.isrFlushToDisk, false)
   assert.equal(cfg.cacheMaxMemorySize, 0)
+})
+
+test('DEPLOYYY_KV_URL shares fetch, useCache, and tag invalidations across replicas with zero disk writes', async (t) => {
+  const { default: net } = await import('node:net')
+  const store = new Map() // key -> Buffer
+  const expectedPass = 'ns-secret-token'
+
+  const encodeBulk = (buf) => (buf == null ? Buffer.from('$-1\r\n') : Buffer.concat([Buffer.from(`$${buf.length}\r\n`), buf, Buffer.from('\r\n')]))
+
+  const sockets = new Set()
+  const server = net.createServer((sock) => {
+    sockets.add(sock)
+    sock.on('close', () => sockets.delete(sock))
+    let buf = Buffer.alloc(0)
+    let authed = false
+    const parseCmd = () => {
+      if (buf.length === 0 || buf[0] !== 42) return null
+      const nl = buf.indexOf('\r\n')
+      if (nl < 0) return null
+      const count = parseInt(buf.subarray(1, nl).toString('utf8'), 10)
+      let pos = nl + 2
+      const args = []
+      for (let i = 0; i < count; i++) {
+        if (pos >= buf.length || buf[pos] !== 36) return null
+        const lenEnd = buf.indexOf('\r\n', pos + 1)
+        if (lenEnd < 0) return null
+        const len = parseInt(buf.subarray(pos + 1, lenEnd).toString('utf8'), 10)
+        const end = lenEnd + 2 + len
+        if (end + 2 > buf.length) return null
+        args.push(Buffer.from(buf.subarray(lenEnd + 2, end)))
+        pos = end + 2
+      }
+      buf = buf.subarray(pos)
+      return args
+    }
+    sock.on('data', (chunk) => {
+      buf = Buffer.concat([buf, chunk])
+      let args
+      while ((args = parseCmd())) {
+        const cmd = args[0].toString('utf8').toUpperCase()
+        if (cmd === 'AUTH') {
+          if (args[1]?.toString('utf8') === expectedPass) {
+            authed = true
+            sock.write('+OK\r\n')
+          } else {
+            sock.write('-ERR invalid password\r\n')
+          }
+          continue
+        }
+        if (!authed) {
+          sock.write('-NOAUTH\r\n')
+          continue
+        }
+        if (cmd === 'SET') {
+          store.set(args[1].toString('utf8'), args[2])
+          sock.write('+OK\r\n')
+        } else if (cmd === 'GET') {
+          sock.write(encodeBulk(store.get(args[1].toString('utf8')) ?? null))
+        } else if (cmd === 'MGET') {
+          const parts = [Buffer.from(`*${args.length - 1}\r\n`)]
+          for (let i = 1; i < args.length; i++) parts.push(encodeBulk(store.get(args[i].toString('utf8')) ?? null))
+          sock.write(Buffer.concat(parts))
+        } else {
+          sock.write('-ERR unknown\r\n')
+        }
+      }
+    })
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => {
+    for (const s of sockets) s.destroy()
+    server.close()
+  })
+
+  const prevDir = process.env.CACHE_DIR
+  const prevKV = process.env.DEPLOYYY_KV_URL
+  const cwd = process.cwd()
+  const tmpCwd = fs.mkdtempSync(path.join(os.tmpdir(), 'kv-only-'))
+  delete process.env.CACHE_DIR
+  process.env.DEPLOYYY_KV_URL = `redis://:${expectedPass}@127.0.0.1:${server.address().port}`
+  process.chdir(tmpCwd)
+  t.after(() => {
+    process.chdir(cwd)
+    if (prevDir !== undefined) process.env.CACHE_DIR = prevDir
+    if (prevKV !== undefined) process.env.DEPLOYYY_KV_URL = prevKV
+    else delete process.env.DEPLOYYY_KV_URL
+    fs.rmSync(tmpCwd, { recursive: true, force: true })
+  })
+
+  const [r1, r2] = await Promise.all(['kv-r1', 'kv-r2'].map((q) => import(`./platform/cache-handler.mjs?${q}`)))
+  const h1 = new r1.default({})
+  const h2 = new r2.default({})
+
+  // Fetch cache shared across replicas with Buffer preservation
+  await h1.set('fetch-key', { kind: 'FETCH', data: { body: Buffer.from('hello-kv'), headers: {} } }, { tags: ['cat-1'], revalidate: 120 })
+  const gotFetch = await h2.get('fetch-key', { kind: 'FETCH', tags: ['cat-1'] })
+  assert.equal(gotFetch.value.data.body.toString('utf8'), 'hello-kv')
+
+  // Pages are no-ops when KV + edge cache mode is active
+  await h1.set('/page-kv', { kind: 'APP_PAGE', html: 'nope' }, {})
+  assert.equal(await h2.get('/page-kv', { kind: 'APP_PAGE' }), null)
+
+  // Next 16 "use cache" shared across replicas with binary/UTF-8 bytes
+  await r1.useCache.set('uc-key', Promise.resolve(entry('binary-line\né-€', { tags: ['cat-1'] })))
+  const gotUC = await r2.useCache.get('uc-key', [])
+  assert.equal(await new Response(gotUC.value).text(), 'binary-line\né-€')
+
+  // Tag revalidation on replica 2 invalidates both fetch and useCache on replica 1
+  await h2.revalidateTag('cat-1')
+  later(t)
+  assert.equal(await h1.get('fetch-key', { kind: 'FETCH', tags: ['cat-1'] }), null)
+  assert.equal(await r1.useCache.get('uc-key', []), undefined)
+
+  // Zero files written to pod-local disk
+  assert.equal(fs.existsSync(path.join(tmpCwd, '.next')), false)
 })

@@ -34,10 +34,10 @@
 ARG NODE_VERSION=22
 
 # The OpenTelemetry SDK of the Next.js server (README, "Traces"): .platform/otel.mjs with the
-# packages of .platform/otel-package.json, bundled into one file. A fixed Node.js version keeps
-# the cache of this stage independent of the project.
-FROM node:22-bookworm-slim AS otel
+# packages of .platform/otel-package.json, bundled into one file.
+FROM node:${NODE_VERSION}-bookworm-slim AS otel
 # Node.js tools print colour without a terminal; the build log keeps it.
+ARG NODE_VERSION
 ARG FORCE_COLOR=1
 ARG DEPLOYYY_APP_DIR=.
 WORKDIR /otel
@@ -45,7 +45,7 @@ COPY ${DEPLOYYY_APP_DIR}/.platform/otel-package.json package.json
 COPY ${DEPLOYYY_APP_DIR}/.platform/otel-package-lock.json package-lock.json
 COPY ${DEPLOYYY_APP_DIR}/.platform/otel.mjs otel.mjs
 RUN npm ci --ignore-scripts --no-audit --no-fund \
-    && node_modules/.bin/esbuild otel.mjs --bundle --platform=node --format=esm --target=node18 \
+    && node_modules/.bin/esbuild otel.mjs --bundle --platform=node --format=esm --target=node${NODE_VERSION} \
       --main-fields=module,main --outfile=deployyy-otel.mjs \
       --banner:js="import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);"
 

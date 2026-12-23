@@ -86,6 +86,35 @@ type importedEnvironment struct {
 	domains     []importedDomain
 }
 
+// One app whose gateway entry can be linked during import.
+type connectionOption struct {
+	Name, Entry, DefaultBranch string
+	Branches                   []string
+	App                        struct {
+		ID, Slug, DisplayName string
+		Project               struct{ Slug, DisplayName string }
+	}
+}
+
+func (opt connectionOption) label(sameProject bool) string {
+	appName := cmp.Or(opt.App.DisplayName, opt.App.Slug, opt.Name)
+	base := appName
+	if !sameProject {
+		if project := cmp.Or(opt.App.Project.DisplayName, opt.App.Project.Slug); project != "" {
+			base = project + " / " + appName
+		}
+	}
+	if opt.Entry != "" {
+		return base + " / " + opt.Entry
+	}
+	return base
+}
+
+// One chosen gateway connection of the new app.
+type importedConnection struct {
+	appID, name, label, fallbackBranch string
+}
+
 // What the import makes of one Vercel project.
 type vercelImport struct {
 	project vercelProject
@@ -94,6 +123,10 @@ type vercelImport struct {
 	// The slugs of the project and the app on Deployyy.
 	projectSlug, slug string
 	app               map[string]any
+	// Gateway entries expected by the recipe and candidate apps in the team.
+	connectionEntries []string
+	connectionOptions []connectionOption
+	connections       []importedConnection
 	// The Node.js major version that production runs on Vercel.
 	node      string
 	variables []importedVariable
@@ -556,6 +589,11 @@ The command calls the Vercel CLI, which keeps the sign-in at Vercel: npm install
 						one.refusal = "Vercel project " + taken[path] + " has the same app name " + path + ". Import one of the two with --project"
 					}
 					taken[path] = one.project.Name
+				}
+				if one.refusal == "" {
+					if err := one.pickConnections(interactive, ask); err != nil {
+						return err
+					}
 				}
 				one.print(team)
 				if one.refusal != "" || len(one.missing) > 0 {
@@ -1155,6 +1193,8 @@ func (one *vercelImport) readCode(ctx context.Context, vercelTeam, teamID string
 					Name, Kind string
 					Traits     []string
 				}
+				ConnectionEntries []string
+				Connections       []connectionOption
 			}
 		}
 	}](ctx, `query ($team: ID!, $source: AppSourceInput!) {
@@ -1164,6 +1204,19 @@ func (one *vercelImport) readCode(ctx context.Context, vercelTeam, teamID string
         recipe { name displayName }
         images { name traits staticOutput }
         processes { name kind traits }
+        connectionEntries
+        connections {
+          name
+          entry
+          branches
+          defaultBranch
+          app {
+            id
+            slug
+            displayName
+            project { slug displayName }
+          }
+        }
       }
     }
   }
@@ -1176,6 +1229,8 @@ func (one *vercelImport) readCode(ctx context.Context, vercelTeam, teamID string
 		one.refusal = "No recipe runs the code in " + repository
 		return nil
 	}
+	one.connectionEntries = options.Node.AppCreationOptions.ConnectionEntries
+	one.connectionOptions = options.Node.AppCreationOptions.Connections
 	one.environments[0].application = cmp.Or(one.environments[0].application, options.Node.AppCreationOptions.Recipe.DisplayName)
 
 	var manifest struct {
@@ -1308,6 +1363,103 @@ func (one *vercelImport) readCode(ctx context.Context, vercelTeam, teamID string
 	return nil
 }
 
+// pickConnections matches the console New App behavior: when the recipe
+// declares expected gateway entries (such as `storefront` for GraphCommerce),
+// an unambiguous same-project match is preselected; in interactive mode the
+// person can choose any matching app (same-project first) and an optional
+// fallback branch when the target app has multiple lasting branches.
+func (one *vercelImport) pickConnections(interactive bool, ask func(huh.Field) error) error {
+	if len(one.connectionEntries) == 0 || len(one.connectionOptions) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	for _, entryName := range one.connectionEntries {
+		matching := []connectionOption{}
+		for _, opt := range one.connectionOptions {
+			if opt.Entry == entryName && !seen[opt.App.ID] {
+				matching = append(matching, opt)
+			}
+		}
+		if len(matching) == 0 {
+			continue
+		}
+		isSame := func(opt connectionOption) bool {
+			return one.projectSlug != "" && opt.App.Project.Slug == one.projectSlug
+		}
+		slices.SortFunc(matching, func(left, right connectionOption) int {
+			ls, rs := isSame(left), isSame(right)
+			if ls != rs {
+				if ls {
+					return -1
+				}
+				return 1
+			}
+			return strings.Compare(strings.ToLower(left.label(ls)), strings.ToLower(right.label(rs)))
+		})
+		sameMatches := []connectionOption{}
+		for _, opt := range matching {
+			if isSame(opt) {
+				sameMatches = append(sameMatches, opt)
+			}
+		}
+		selectedID := ""
+		if len(sameMatches) == 1 {
+			selectedID = sameMatches[0].App.ID
+		}
+		fallbackBranch := ""
+		if interactive {
+			options := make([]huh.Option[string], 0, len(matching)+1)
+			for _, opt := range matching {
+				options = append(options, huh.NewOption(opt.label(isSame(opt)), opt.App.ID))
+			}
+			options = append(options, huh.NewOption("None", ""))
+			title := "Link gateway for " + one.project.Name
+			if len(one.connectionEntries) > 1 {
+				title = fmt.Sprintf("Link %s gateway for %s", entryName, one.project.Name)
+			}
+			if err := ask(huh.NewSelect[string]().Title(title).Options(options...).Height(min(len(options), 15) + 1).Value(&selectedID)); err != nil {
+				return err
+			}
+		}
+		if selectedID == "" {
+			continue
+		}
+		var chosen connectionOption
+		for _, opt := range matching {
+			if opt.App.ID == selectedID {
+				chosen = opt
+				break
+			}
+		}
+		if chosen.App.ID == "" {
+			continue
+		}
+		label := chosen.label(isSame(chosen))
+		if interactive && len(chosen.Branches) > 1 {
+			defaultLabel := "Default"
+			if chosen.DefaultBranch != "" {
+				defaultLabel = fmt.Sprintf("Default (%s)", chosen.DefaultBranch)
+			}
+			branchOptions := make([]huh.Option[string], 0, len(chosen.Branches)+1)
+			branchOptions = append(branchOptions, huh.NewOption(defaultLabel, ""))
+			for _, branch := range chosen.Branches {
+				branchOptions = append(branchOptions, huh.NewOption(branch, branch))
+			}
+			if err := ask(huh.NewSelect[string]().Title("Fallback branch of " + label).Options(branchOptions...).Height(min(len(branchOptions), 15) + 1).Value(&fallbackBranch)); err != nil {
+				return err
+			}
+		}
+		seen[chosen.App.ID] = true
+		one.connections = append(one.connections, importedConnection{
+			appID:          chosen.App.ID,
+			name:           chosen.Name,
+			label:          label,
+			fallbackBranch: fallbackBranch,
+		})
+	}
+	return nil
+}
+
 func (one *vercelImport) print(team string) {
 	fmt.Printf("%s\n", one.project.Name)
 	if one.project.Link != nil {
@@ -1318,6 +1470,13 @@ func (one *vercelImport) print(team string) {
 	}
 	if one.slug != "" {
 		fmt.Printf("  App            %s/%s/%s\n", team, one.projectSlug, one.slug)
+	}
+	for _, conn := range one.connections {
+		if conn.fallbackBranch != "" {
+			fmt.Printf("  Connection     %s (fallback: %s)\n", conn.label, conn.fallbackBranch)
+		} else {
+			fmt.Printf("  Connection     %s\n", conn.label)
+		}
 	}
 	if one.node != "" {
 		fmt.Printf("  Node.js        %s\n", one.node)
@@ -1415,6 +1574,17 @@ func (one *vercelImport) create(ctx context.Context, team, teamID string) error 
 		variables = append(variables, input)
 	}
 	one.app["slug"], one.app["variables"] = one.slug, variables
+	if len(one.connections) > 0 {
+		connections := make([]map[string]any, 0, len(one.connections))
+		for _, conn := range one.connections {
+			item := map[string]any{"appId": conn.appID, "name": conn.name}
+			if conn.fallbackBranch != "" {
+				item["fallbackBranch"] = conn.fallbackBranch
+			}
+			connections = append(connections, item)
+		}
+		one.app["connections"] = connections
+	}
 
 	type app struct{ App struct{ ID string } }
 	var appID string

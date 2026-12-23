@@ -220,7 +220,7 @@ Without a terminal, such as in a script or a pipe, the command prints that repor
   staging         Each branch with a domain of its own, and each custom environment of one branch.
   previews        Each open pull request.
   build           The install command, the build command, the root directory, the output directory and the Node.js version that production runs on Vercel.
-  variables       Production values reach production. Preview values reach staging and previews. Development values reach development. A value of a Git branch reaches that branch. Variables that Vercel projects share are included. Each value is a secret, except a value of the Vercel type "plain".
+  variables       Production values reach production. Preview values reach staging and previews. Development values reach development. A value of a Git branch reaches that branch. Variables that Vercel projects share are included. A value of the Vercel type "sensitive" or "secret" is a secret; every other value is a config variable.
   domains         Each environment gets its domains and redirects of Vercel. The site stays on Vercel until the DNS record of the domain changes: the Domains section of the settings lists each record. The address on deployyy.app stays the primary domain.
 
 Vercel never returns a variable of the type Secret (Sensitive). A person types these values, or --production-env, --preview-env and --branch-env bring the values from a .env file. The command reads only the missing keys from the files.
@@ -1395,7 +1395,7 @@ func (one *vercelImport) create(ctx context.Context, team, teamID string) error 
 
 	variables := []map[string]any{}
 	for _, variable := range one.variables {
-		value, secret := variable.Value, variable.Type != "plain"
+		value, secret := variable.Value, variable.Type == "sensitive" || variable.Type == "secret" || variable.Visibility == "secret"
 		if value == "" {
 			// A secret needs a value. An empty value is no secret.
 			secret = false

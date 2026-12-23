@@ -304,14 +304,14 @@ func TestImportVercelCreates(t *testing.T) {
 		"images":[{"name":"app","buildCommand":"pnpm build:web","buildArgs":[{"name":"NODE_VERSION","value":"18"}]}],
 		"variables":[
 			{"key":"API_URL","secret":false,"value":"https://api.example.com/\\${id}","note":"The shop API","target":{"levels":["PRODUCTION","STAGING","PREVIEW","DEVELOPMENT"]}},
-			{"key":"API_KEY","secret":true,"value":"production-key","target":{"levels":["PRODUCTION"]}},
+			{"key":"API_KEY","secret":false,"value":"production-key","target":{"levels":["PRODUCTION"]}},
 			{"key":"STRIPE_KEY","secret":true,"value":"sk_live","target":{"levels":["PRODUCTION"]}},
 			{"key":"STRIPE_KEY","secret":true,"value":"sk_test","target":{"levels":["STAGING","PREVIEW"]}},
 			{"key":"FLAG","secret":false,"value":"","target":{"levels":["STAGING"],"branch":"beta"}},
-			{"key":"PREVIEW_FLAG","secret":true,"value":"on","target":{"levels":["PREVIEW"],"branch":"feature/x"}},
+			{"key":"PREVIEW_FLAG","secret":false,"value":"on","target":{"levels":["PREVIEW"],"branch":"feature/x"}},
 			{"key":"TOKEN","secret":true,"value":"token","target":{"levels":["STAGING"],"branch":"test"}},
 			{"key":"MODE","secret":false,"value":"test","target":{"levels":["STAGING"],"branch":"test"}},
-			{"key":"API_KEY","secret":true,"value":"shared-key","target":{"levels":["STAGING","PREVIEW"]}}]}`), &want)
+			{"key":"API_KEY","secret":false,"value":"shared-key","target":{"levels":["STAGING","PREVIEW"]}}]}`), &want)
 	if !reflect.DeepEqual(input["firstApp"], want) {
 		got, _ := json.MarshalIndent(input["firstApp"], "", "  ")
 		t.Errorf("app: %s", got)

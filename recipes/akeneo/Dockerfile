@@ -80,7 +80,7 @@ RUN --mount=type=secret,id=build-env,required=false,mode=0444 \
       if grep -q '"webpack"' package.json; then yarn run webpack; fi && \
       if grep -q '"less"' package.json; then yarn run less; fi && \
       if grep -q '"update-extensions"' package.json; then yarn run update-extensions; fi && \
-      rm -rf node_modules; \
+      find . -name node_modules -type d -prune -exec rm -rf {} +; \
     fi
 
 # OpenTelemetry for PHP-FPM (README, "Traces"): the bundle of .platform/otel-* for PHP

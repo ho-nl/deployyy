@@ -1,0 +1,12 @@
+#!/bin/sh
+# shellcheck disable=SC2016 # the PHP code in single quotes reads its own variables
+# Akeneo's scheduler: each entry of DEPLOYYY_SCHEDULE, a JSON list of
+# {"every", "command"}, under supercronic from the application root. Without
+# entries, runs Akeneo's Events API messenger table purge every two hours.
+set -e
+entries=$(php -r 'foreach (json_decode(getenv("DEPLOYYY_SCHEDULE") ?: "[]", true) ?: [] as $e) { echo trim($e["every"]), " cd /var/www/html && ", trim($e["command"]), "\n"; }')
+if [ -z "$entries" ]; then
+  entries="0 */2 * * * cd /var/www/html && php bin/console akeneo:messenger:doctrine:purge-messages messenger_messages default --env=prod --no-debug"
+fi
+printf '%s\n' "$entries" >/tmp/crontab
+exec supercronic -passthrough-logs /tmp/crontab

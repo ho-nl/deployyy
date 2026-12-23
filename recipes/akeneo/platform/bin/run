@@ -1,0 +1,57 @@
+#!/bin/sh
+# shellcheck disable=SC2016 # the PHP code in single quotes reads its own variables
+# Runs the commands of an Akeneo release or setup step, one per line of $1, in
+# one shell, once MySQL and the search engine accept connections. When the
+# search engine is Elasticsearch, ensures indices.id_field_data.enabled is true
+# as Akeneo requires on Elasticsearch 8. The first command that fails fails the
+# step.
+set -e
+if [ -n "$APP_DATABASE_HOST" ]; then
+  php -r '
+  $port = getenv("APP_DATABASE_PORT") ?: "3306";
+  $dsn = "mysql:host=" . getenv("APP_DATABASE_HOST") . ";port=" . $port . ";dbname=" . getenv("APP_DATABASE_NAME");
+  for ($i = 0; $i < 150; $i++) {
+      try { new PDO($dsn, getenv("APP_DATABASE_USER"), getenv("APP_DATABASE_PASSWORD")); exit(0); }
+      catch (Throwable $e) { if ($i % 15 === 0) { fwrite(STDERR, "Waiting for the database: " . $e->getMessage() . "\n"); } sleep(2); }
+  }
+  fwrite(STDERR, "The database did not accept the application login within 5 minutes.\n");
+  exit(1);
+  '
+fi
+if [ -n "$SEARCH_HOST" ]; then
+  php -r '
+  $url = "http://" . getenv("SEARCH_HOST") . ":" . (getenv("SEARCH_PORT") ?: "9200");
+  for ($i = 0; $i < 90; $i++) {
+      $ctx = stream_context_create(["http" => ["timeout" => 2, "ignore_errors" => true]]);
+      $body = @file_get_contents($url . "/_cluster/health", false, $ctx);
+      if ($body !== false && preg_match("#HTTP/\S+\s+200#", $http_response_header[0] ?? "")) {
+          if (getenv("SEARCH_ENGINE") === "elasticsearch") {
+              $put = stream_context_create(["http" => [
+                  "method" => "PUT",
+                  "header" => "Content-Type: application/json\r\n",
+                  "content" => "{\"persistent\":{\"indices.id_field_data.enabled\":true}}",
+                  "timeout" => 5,
+                  "ignore_errors" => true,
+              ]]);
+              $res = @file_get_contents($url . "/_cluster/settings", false, $put);
+              if ($res === false || !preg_match("#HTTP/\S+\s+200#", $http_response_header[0] ?? "")) {
+                  fwrite(STDERR, "Failed to set indices.id_field_data.enabled on Elasticsearch: " . ($res ?: "no response") . "\n");
+                  exit(1);
+              }
+          }
+          exit(0);
+      }
+      if ($i % 15 === 0) { fwrite(STDERR, "Waiting for the search engine at " . $url . "\n"); }
+      sleep(2);
+  }
+  fwrite(STDERR, "The search engine did not become healthy within 3 minutes.\n");
+  exit(1);
+  '
+fi
+while IFS= read -r command <&3; do
+  [ -n "$command" ] || continue
+  echo "\$ $command"
+  eval "$command"
+done 3<<EOF
+$1
+EOF

@@ -1,0 +1,33 @@
+#!/bin/sh
+# shellcheck disable=SC2016 # the PHP code in single quotes reads its own variables
+# Fresh install of an Akeneo PIM environment: initializes the database schema,
+# search indexes and minimal catalog fixtures when the database has no tables,
+# then creates the initial administrator account.
+set -e
+sh /platform/bin/run ""
+
+tables=$(php -r '
+$port = getenv("APP_DATABASE_PORT") ?: "3306";
+$dsn = "mysql:host=" . getenv("APP_DATABASE_HOST") . ";port=" . $port . ";dbname=" . getenv("APP_DATABASE_NAME");
+$pdo = new PDO($dsn, getenv("APP_DATABASE_USER"), getenv("APP_DATABASE_PASSWORD"));
+$stmt = $pdo->prepare("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = ?");
+$stmt->execute([getenv("APP_DATABASE_NAME")]);
+echo (int) $stmt->fetchColumn();
+')
+if [ "$tables" -gt 0 ]; then
+  echo "Database already holds $tables tables; skipping Akeneo fresh install."
+  exit 0
+fi
+
+catalog="vendor/akeneo/pim-community-dev/src/Akeneo/Platform/Bundle/InstallerBundle/Resources/fixtures/minimal"
+if [ ! -d "$catalog" ]; then
+  catalog="src/Akeneo/Platform/Bundle/InstallerBundle/Resources/fixtures/minimal"
+fi
+
+echo "\$ php -d memory_limit=2G bin/console pim:installer:db --env=prod --no-debug --no-interaction --doNotDropDatabase --catalog $catalog"
+php -d memory_limit=2G bin/console pim:installer:db --env=prod --no-debug --no-interaction --doNotDropDatabase --catalog "$catalog"
+
+if [ -n "${AKENEO_ADMIN_PASSWORD:-}" ]; then
+  echo "\$ php bin/console pim:user:create admin *** admin@deployyy.invalid Admin User en_US --admin -n --env=prod --no-debug"
+  php bin/console pim:user:create admin "$AKENEO_ADMIN_PASSWORD" admin@deployyy.invalid Admin User en_US --admin -n --env=prod --no-debug
+fi

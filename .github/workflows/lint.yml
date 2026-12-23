@@ -35,7 +35,9 @@ jobs:
       # Each PHP recipe holds the same sendmail-tagged and otel bundle.
       - name: Shared PHP support files have not drifted
         run: |
-          diff -u recipes/magento/platform/sendmail-tagged recipes/laravel/platform/sendmail-tagged
-          for f in otel-composer.json otel-composer.lock otel-bootstrap.php; do
-            diff -u "recipes/magento/platform/$f" "recipes/laravel/platform/$f"
+          for r in laravel akeneo; do
+            diff -u recipes/magento/platform/sendmail-tagged "recipes/$r/platform/sendmail-tagged"
+            for f in otel-composer.json otel-composer.lock otel-bootstrap.php; do
+              diff -u "recipes/magento/platform/$f" "recipes/$r/platform/$f"
+            done
           done

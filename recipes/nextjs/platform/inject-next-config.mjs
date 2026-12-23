@@ -182,6 +182,7 @@ export default async function deployyyConfig(phase${isTs ? ': string' : ''}, ctx
   } else {
     config.cacheHandler = handler
     config.cacheMaxMemorySize = 0
+    config.experimental = { ...config.experimental, isrFlushToDisk: false }
     if (nextMajor >= 16) config.cacheHandlers = { default: useCacheHandler, remote: useCacheHandler, ...config.cacheHandlers }
   }
   return config

@@ -135,4 +135,45 @@ test('revalidateTag notifies the operator edge-purge endpoint when configured', 
   assert.equal(received[0].auth, 'Bearer test-token-123')
   assert.deepEqual(received[0].body.tags, ['product-42', 'catalog'])
   assert.ok(received[0].body.expired > 0)
+
+  // When Bunny Edge Storage Cache is active, page get/set are no-ops (no stale replica disk cache).
+  const page = { kind: 'APP_PAGE', html: 'edge-owned', headers: { 'x-next-cache-tags': 'edge' } }
+  await handler.set('/edge-page', page, {})
+  assert.equal(await handler.get('/edge-page', { kind: 'APP_PAGE' }), null)
+})
+
+test('without CACHE_DIR, nothing is written to pod-local .next/cache/shared', async (t) => {
+  const prev = process.env.CACHE_DIR
+  const cwd = process.cwd()
+  const tmpCwd = fs.mkdtempSync(path.join(os.tmpdir(), 'no-cache-dir-'))
+  delete process.env.CACHE_DIR
+  process.chdir(tmpCwd)
+  t.after(() => {
+    process.chdir(cwd)
+    if (prev !== undefined) process.env.CACHE_DIR = prev
+    fs.rmSync(tmpCwd, { recursive: true, force: true })
+  })
+
+  const { default: Handler, useCache } = await import('./platform/cache-handler.mjs?no-cache-dir')
+  const handler = new Handler({})
+  await handler.set('/p', { kind: 'APP_PAGE', html: 'hi' }, {})
+  await handler.set('f1', { kind: 'FETCH', data: { body: 'ok' } }, { tags: ['t'] })
+  await useCache.set('u1', Promise.resolve(entry('v')))
+  assert.equal(await handler.get('/p', { kind: 'APP_PAGE' }), null)
+  assert.equal(await handler.get('f1', { kind: 'FETCH' }), null)
+  assert.equal(await useCache.get('u1', []), undefined)
+  assert.equal(fs.existsSync(path.join(tmpCwd, '.next')), false)
+})
+
+test('inject-next-config disables isrFlushToDisk so Next.js does not write .next/cache/images to pod disk', async () => {
+  const app = fs.mkdtempSync(path.join(os.tmpdir(), 'inject-cfg-'))
+  test.after(() => fs.rmSync(app, { recursive: true, force: true }))
+  fs.mkdirSync(path.join(app, 'node_modules', 'next'), { recursive: true })
+  fs.writeFileSync(path.join(app, 'node_modules', 'next', 'package.json'), JSON.stringify({ version: '16.5.1' }))
+  fs.copyFileSync(new URL('./platform/cache-handler.mjs', import.meta.url), path.join(app, 'deployyy-cache-store.mjs'))
+  execFileSync(process.execPath, [fileURLToPath(new URL('./platform/inject-next-config.mjs', import.meta.url))], { cwd: app })
+  const { default: buildConfig } = await import(path.join(app, 'next.config.mjs'))
+  const cfg = await buildConfig('phase-production-server', { defaultConfig: {} })
+  assert.equal(cfg.experimental?.isrFlushToDisk, false)
+  assert.equal(cfg.cacheMaxMemorySize, 0)
 })

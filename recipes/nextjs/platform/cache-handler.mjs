@@ -7,11 +7,14 @@
  * imports this file in the Node.js runtime, and sets `cacheMaxMemorySize: 0`. Projects
  * carry NO cache code and NO cache config of their own.
  *
- * Runtime configuration is ONE env variable:
- *   CACHE_DIR  — the shared cache directory (the per-env NFS volume, mounted
- *                at /cache and pinned actimeo=1 by the operator). When unset
- *                (local dev, tests) it falls back to a pod-local directory
- *                and behaves like a private cache.
+ * Runtime configuration:
+ *   CACHE_DIR                — shared cache directory (if mounted). When unset,
+ *                              nothing is written to pod-local disk (no private
+ *                              `.next/cache/shared` fallback).
+ *   DEPLOYYY_EDGE_PURGE_URL  — operator edge-cache purge endpoint. When set,
+ *                              Bunny Edge + StorageZone owns full-page/route
+ *                              and image caching, so page get/set are no-ops
+ *                              and tag revalidations purge the edge cache.
  *
  * Deliberately minimal — each removal is covered elsewhere in the platform:
  *   - no compression: the volume sits on btrfs with transparent zstd
@@ -39,7 +42,8 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 
-const CACHE_DIR = process.env.CACHE_DIR || path.join(/*turbopackIgnore: true*/ process.cwd(), '.next', 'cache', 'shared')
+const CACHE_DIR = process.env.CACHE_DIR || ''
+const edgeCacheActive = () => Boolean(process.env.DEPLOYYY_EDGE_PURGE_URL)
 const BUILD_GRACE_MS = 60 * 60 * 1000
 const EVICTION_INTERVAL_MS = 10 * 60 * 1000
 const SWEEP_INTERVAL_MS = 60 * 60 * 1000
@@ -122,16 +126,17 @@ async function stampTags(tags, durations) {
   const stamp = durations
     ? { expired: durations.expire === undefined ? 0 : now + durations.expire * 1000, stale: now }
     : { expired: now, stale: 0 }
-  await Promise.all([
-    ...tags.map(async (tag) => {
-      await atomicWrite(path.join(/*turbopackIgnore: true*/ dirs.tags(), md5(tag)), `${stamp.expired} ${stamp.stale}`)
-      stamps.set(tag, { readAt: Date.now(), stamp })
-    }),
-    notifyEdgePurge(tags, stamp),
-  ])
+  const writes = CACHE_DIR
+    ? tags.map(async (tag) => {
+        await atomicWrite(path.join(/*turbopackIgnore: true*/ dirs.tags(), md5(tag)), `${stamp.expired} ${stamp.stale}`)
+        stamps.set(tag, { readAt: Date.now(), stamp })
+      })
+    : []
+  await Promise.all([...writes, notifyEdgePurge(tags, stamp)])
 }
 
 function readStamp(tag) {
+  if (!CACHE_DIR) return Promise.resolve({ expired: 0, stale: 0 })
   const known = stamps.get(tag)
   if (known && Date.now() - known.readAt < STAMP_MEMO_MS) return known.stamp
   if (stamps.size > 10000) stamps.clear()
@@ -173,13 +178,15 @@ export default class CacheHandler {
         CacheHandler.buildId = readFileSync(/*turbopackIgnore: true*/ path.join(/*turbopackIgnore: true*/ distDir, '..', 'BUILD_ID'), 'utf8').trim()
       } catch {}
 
-      atomicWrite(path.join(/*turbopackIgnore: true*/ dirs.builds(), CacheHandler.buildId), Date.now().toString()).catch(
-        () => {},
-      )
+      if (CACHE_DIR) {
+        atomicWrite(path.join(/*turbopackIgnore: true*/ dirs.builds(), CacheHandler.buildId), Date.now().toString()).catch(
+          () => {},
+        )
 
-      if (!evictionTimer) {
-        evictionTimer = setInterval(() => this.#evictOldBuilds().catch(() => {}), EVICTION_INTERVAL_MS)
-        evictionTimer.unref()
+        if (!evictionTimer) {
+          evictionTimer = setInterval(() => this.#evictOldBuilds().catch(() => {}), EVICTION_INTERVAL_MS)
+          evictionTimer.unref()
+        }
       }
     }
   }
@@ -265,6 +272,7 @@ export default class CacheHandler {
   // ---------------------------------------------------------------------------
 
   async #getFetch(key, ctx) {
+    if (!CACHE_DIR) return null
     const filePath = path.join(/*turbopackIgnore: true*/ dirs.fetch(), `${md5(key)}.json`)
     const data = JSON.parse(await fs.readFile(/*turbopackIgnore: true*/ filePath, 'utf8'), reviver)
     const { mtimeMs } = await fs.stat(/*turbopackIgnore: true*/ filePath)
@@ -277,6 +285,7 @@ export default class CacheHandler {
   }
 
   async #setFetch(key, data, ctx) {
+    if (!CACHE_DIR) return
     const toStore = { ...data, tags: ctx?.tags || data.tags || [] }
     await atomicWrite(path.join(/*turbopackIgnore: true*/ dirs.fetch(), `${md5(key)}.json`), JSON.stringify(toStore, replacer))
   }
@@ -286,6 +295,7 @@ export default class CacheHandler {
   // ---------------------------------------------------------------------------
 
   async #getPage(key) {
+    if (edgeCacheActive() || !CACHE_DIR) return null
     const filePath = path.join(/*turbopackIgnore: true*/ dirs.data(CacheHandler.buildId), `${md5(key)}.json`)
     const data = JSON.parse(await fs.readFile(/*turbopackIgnore: true*/ filePath, 'utf8'), reviver)
     const { mtimeMs } = await fs.stat(/*turbopackIgnore: true*/ filePath)
@@ -301,6 +311,7 @@ export default class CacheHandler {
   }
 
   async #setPage(key, data) {
+    if (edgeCacheActive() || !CACHE_DIR) return
     await atomicWrite(
       path.join(/*turbopackIgnore: true*/ dirs.data(CacheHandler.buildId), `${md5(key)}.json`),
       JSON.stringify(data, replacer),
@@ -317,6 +328,7 @@ const useCacheFile = (key) => path.join(/*turbopackIgnore: true*/ dirs.useCache(
 /** The `"use cache"` handler. A file holds one line of JSON with the facts of the entry, then the bytes of its value. */
 export const useCache = {
   async get(key, softTags) {
+    if (!CACHE_DIR) return undefined
     try {
       await pendingSets.get(key)
       const file = await safeReadFile(useCacheFile(key))
@@ -344,6 +356,10 @@ export const useCache = {
   },
 
   async set(key, pendingEntry) {
+    if (!CACHE_DIR) {
+      pendingEntry.catch(() => {})
+      return
+    }
     let resolve
     const promise = new Promise((done) => (resolve = done))
     pendingSets.set(key, promise)

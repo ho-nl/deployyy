@@ -1,55 +1,42 @@
 /**
- * Platform ISR cache handler for GraphCommerce projects.
+ * Platform cache handler for Next.js and GraphCommerce projects.
  *
- * This file is owned by the platform (ho-nl/deployyy). The nextjs recipe
- * (recipes/nextjs) copies it into the build as `deployyy-cache-store.mjs`.
- * `inject-next-config.mjs` writes the `cacheHandler` of the project, which
- * imports this file in the Node.js runtime, and sets `cacheMaxMemorySize: 0`. Projects
- * carry NO cache code and NO cache config of their own.
+ * Owned by the platform (ho-nl/deployyy). The nextjs recipe copies this file
+ * into the build as `deployyy-cache-store.mjs`, and `inject-next-config.mjs`
+ * wires `cacheHandler`, `cacheHandlers` (Next 16), `cacheMaxMemorySize: 0`,
+ * and `experimental.isrFlushToDisk: false`.
  *
  * Runtime configuration:
- *   CACHE_DIR                — shared cache directory (if mounted). When unset,
- *                              nothing is written to pod-local disk (no private
- *                              `.next/cache/shared` fallback).
+ *   DEPLOYYY_KV_URL          — isolated Kvrocks/Redis RESP endpoint
+ *                              (`redis://:<token>@host:port`) for shared fetch
+ *                              cache, Next 16 `"use cache"`, and tag stamps.
  *   DEPLOYYY_EDGE_PURGE_URL  — operator edge-cache purge endpoint. When set,
  *                              Bunny Edge + StorageZone owns full-page/route
- *                              and image caching, so page get/set are no-ops
- *                              and tag revalidations purge the edge cache.
+ *                              and `/_next/image` caching, so page get/set are
+ *                              no-ops and tag revalidations purge the edge.
+ *   CACHE_DIR                — legacy shared directory fallback (tests/local).
+ *                              Never falls back to pod-local `.next/cache`.
  *
- * Deliberately minimal — each removal is covered elsewhere in the platform:
- *   - no compression: the volume sits on btrfs with transparent zstd
- *     (measured 200MB -> 10.3MB), gzip here would only cost CPU;
- *   - no image caching: Bunny caches /_next/image variants at the edge and
- *     perma-cache persists them, the origin only optimizes on an edge miss;
- *   - no queue/coordination: with actimeo=1 a write is visible on every
- *     replica within ~1s, and Next's stale-while-revalidate semantics
- *     tolerate the last bit of overlap.
- *
- * Every fs call carries a turbopackIgnore comment: the paths are runtime
- * values, and without the comment Turbopack (Next 16) traces the whole
- * project into the standalone output.
- *
- * Page entries are namespaced by build id; a marker per build lets the sweep
- * remove entries of superseded builds one hour after a newer build appeared
- * (old and new pods overlap during a rolling deploy). Fetch entries and tag
- * stamps are shared across builds on purpose.
- *
- * `useCache` is the handler of `"use cache"` and `"use cache: remote"` (Next 16
- * `cacheHandlers`), on the same volume with the same tag stamps.
+ * Every fs call carries a turbopackIgnore comment so Turbopack (Next 16) does
+ * not trace the workspace into the standalone output.
  */
 import fs from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
+import net from 'node:net'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 
 const CACHE_DIR = process.env.CACHE_DIR || ''
+const KV_URL = process.env.DEPLOYYY_KV_URL || ''
 const edgeCacheActive = () => Boolean(process.env.DEPLOYYY_EDGE_PURGE_URL)
 const BUILD_GRACE_MS = 60 * 60 * 1000
 const EVICTION_INTERVAL_MS = 10 * 60 * 1000
 const SWEEP_INTERVAL_MS = 60 * 60 * 1000
 const MAX_KEEP_MS = 365 * 24 * 60 * 60 * 1000
-// The attribute cache of the volume (actimeo=1) already delays a stamp of another replica by this time.
+const DEFAULT_TTL_SEC = 30 * 24 * 60 * 60 // 30 days
+const MAX_TTL_SEC = 365 * 24 * 60 * 60 // 365 days
 const STAMP_MEMO_MS = 1000
+const KV_CMD_TIMEOUT_MS = 5000
 
 const dirs = {
   builds: () => path.join(/*turbopackIgnore: true*/ CACHE_DIR, '_builds'),
@@ -62,6 +49,157 @@ const dirs = {
 function md5(str) {
   return createHash('md5').update(str).digest('hex')
 }
+
+function sha256(str) {
+  return createHash('sha256').update(str).digest('hex')
+}
+
+// -----------------------------------------------------------------------------
+// Zero-dependency binary-safe RESP2 client for Kvrocks / Redis (node:net)
+// -----------------------------------------------------------------------------
+
+function encodeResp(args) {
+  const parts = [Buffer.from(`*${args.length}\r\n`)]
+  for (const arg of args) {
+    const buf = Buffer.isBuffer(arg) ? arg : Buffer.from(String(arg))
+    parts.push(Buffer.from(`$${buf.length}\r\n`), buf, Buffer.from('\r\n'))
+  }
+  return Buffer.concat(parts)
+}
+
+function parseResp(buf, offset = 0) {
+  if (offset >= buf.length) return null
+  const prefix = buf[offset]
+  const crlf = buf.indexOf('\r\n', offset + 1)
+  if (crlf === -1) return null
+
+  if (prefix === 43 /* + */) {
+    return { value: buf.subarray(offset + 1, crlf).toString('utf8'), next: crlf + 2 }
+  }
+  if (prefix === 45 /* - */) {
+    return { error: new Error(buf.subarray(offset + 1, crlf).toString('utf8')), next: crlf + 2 }
+  }
+  if (prefix === 58 /* : */) {
+    return { value: Number(buf.subarray(offset + 1, crlf).toString('utf8')), next: crlf + 2 }
+  }
+  if (prefix === 36 /* $ */) {
+    const len = parseInt(buf.subarray(offset + 1, crlf).toString('utf8'), 10)
+    if (len < 0) return { value: null, next: crlf + 2 }
+    const end = crlf + 2 + len
+    if (end + 2 > buf.length) return null
+    return { value: Buffer.from(buf.subarray(crlf + 2, end)), next: end + 2 }
+  }
+  if (prefix === 42 /* * */) {
+    const count = parseInt(buf.subarray(offset + 1, crlf).toString('utf8'), 10)
+    if (count < 0) return { value: null, next: crlf + 2 }
+    const arr = []
+    let pos = crlf + 2
+    for (let i = 0; i < count; i++) {
+      const item = parseResp(buf, pos)
+      if (!item) return null
+      if (item.error) return { error: item.error, next: item.next }
+      arr.push(item.value)
+      pos = item.next
+    }
+    return { value: arr, next: pos }
+  }
+  return { error: new Error(`Invalid RESP byte: ${prefix}`), next: buf.length }
+}
+
+class KvClient {
+  #host
+  #port
+  #password
+  #socket = null
+  #buf = Buffer.alloc(0)
+  #queue = []
+
+  constructor(rawUrl) {
+    const u = new URL(rawUrl)
+    this.#host = u.hostname
+    this.#port = Number(u.port) || 6379
+    this.#password = decodeURIComponent(u.password || '')
+  }
+
+  #failAll(err) {
+    const pending = this.#queue.splice(0)
+    for (const item of pending) {
+      clearTimeout(item.timer)
+      item.reject(err)
+    }
+  }
+
+  #drop(err) {
+    if (this.#socket) {
+      this.#socket.removeAllListeners()
+      this.#socket.destroy()
+      this.#socket = null
+    }
+    this.#buf = Buffer.alloc(0)
+    this.#failAll(err || new Error('KV connection closed'))
+  }
+
+  #ensureSocket() {
+    if (this.#socket && !this.#socket.destroyed) return this.#socket
+    const sock = net.createConnection({ host: this.#host, port: this.#port })
+    sock.setNoDelay(true)
+    sock.setKeepAlive(true, 30_000)
+    sock.unref()
+    this.#socket = sock
+    this.#buf = Buffer.alloc(0)
+
+    sock.on('data', (chunk) => {
+      this.#buf = this.#buf.length ? Buffer.concat([this.#buf, chunk]) : chunk
+      let offset = 0
+      while (offset < this.#buf.length) {
+        const parsed = parseResp(this.#buf, offset)
+        if (!parsed) break
+        offset = parsed.next
+        const item = this.#queue.shift()
+        if (!item) continue
+        clearTimeout(item.timer)
+        if (parsed.error) item.reject(parsed.error)
+        else item.resolve(parsed.value)
+      }
+      this.#buf = offset > 0 ? this.#buf.subarray(offset) : this.#buf
+    })
+    sock.on('error', (err) => this.#drop(err))
+    sock.on('close', () => this.#drop(new Error('KV connection closed')))
+
+    if (this.#password) {
+      this.#enqueue(['AUTH', this.#password]).catch(() => {})
+    }
+    return sock
+  }
+
+  #enqueue(args) {
+    return new Promise((resolve, reject) => {
+      const sock = this.#ensureSocket()
+      const entry = {
+        resolve,
+        reject,
+        timer: setTimeout(() => {
+          const idx = this.#queue.indexOf(entry)
+          if (idx >= 0) this.#queue.splice(idx, 1)
+          this.#drop(new Error('KV command timeout'))
+        }, KV_CMD_TIMEOUT_MS),
+      }
+      entry.timer.unref()
+      this.#queue.push(entry)
+      sock.write(encodeResp(args))
+    })
+  }
+
+  cmd(...args) {
+    return this.#enqueue(args)
+  }
+
+  close() {
+    this.#drop(new Error('KV client closed'))
+  }
+}
+
+const kv = KV_URL ? new KvClient(KV_URL) : null
 
 // JSON.stringify calls Buffer#toJSON before the replacer: `this[key]` holds the Buffer itself.
 function replacer(key, value) {
@@ -99,6 +237,11 @@ async function safeReadFile(filePath, encoding) {
 // older than `expired` is not served from the moment `expired` on, which lies ahead for revalidateTag(tag, profile).
 const stamps = new Map()
 
+function parseStamp(content) {
+  const [expired, stale] = (content ?? '').split(' ').map((part) => parseInt(part, 10) || 0)
+  return { expired, stale: stale ?? 0 }
+}
+
 async function notifyEdgePurge(tags, stamp) {
   const url = process.env.DEPLOYYY_EDGE_PURGE_URL
   const token = process.env.DEPLOYYY_EDGE_PURGE_TOKEN
@@ -126,32 +269,73 @@ async function stampTags(tags, durations) {
   const stamp = durations
     ? { expired: durations.expire === undefined ? 0 : now + durations.expire * 1000, stale: now }
     : { expired: now, stale: 0 }
-  const writes = CACHE_DIR
-    ? tags.map(async (tag) => {
-        await atomicWrite(path.join(/*turbopackIgnore: true*/ dirs.tags(), md5(tag)), `${stamp.expired} ${stamp.stale}`)
-        stamps.set(tag, { readAt: Date.now(), stamp })
-      })
-    : []
+  const val = `${stamp.expired} ${stamp.stale}`
+  const writes = []
+  if (kv) {
+    for (const tag of tags) {
+      writes.push(
+        kv
+          .cmd('SET', `tag:${md5(tag)}`, val, 'EX', String(DEFAULT_TTL_SEC))
+          .then(() => stamps.set(tag, { readAt: Date.now(), stamp }))
+          .catch((err) => console.error('[cache-handler] kv tag set error:', err.message)),
+      )
+    }
+  } else if (CACHE_DIR) {
+    for (const tag of tags) {
+      writes.push(
+        atomicWrite(path.join(/*turbopackIgnore: true*/ dirs.tags(), md5(tag)), val).then(() =>
+          stamps.set(tag, { readAt: Date.now(), stamp }),
+        ),
+      )
+    }
+  }
   await Promise.all([...writes, notifyEdgePurge(tags, stamp)])
 }
 
-function readStamp(tag) {
-  if (!CACHE_DIR) return Promise.resolve({ expired: 0, stale: 0 })
+function readStampFile(tag) {
   const known = stamps.get(tag)
-  if (known && Date.now() - known.readAt < STAMP_MEMO_MS) return known.stamp
+  if (known && Date.now() - known.readAt < STAMP_MEMO_MS) return Promise.resolve(known.stamp)
   if (stamps.size > 10000) stamps.clear()
-  const stamp = safeReadFile(path.join(/*turbopackIgnore: true*/ dirs.tags(), md5(tag)), 'utf8').then((content) => {
-    const [expired, stale] = (content ?? '').split(' ').map((part) => parseInt(part, 10) || 0)
-    return { expired, stale: stale ?? 0 }
-  })
+  const stamp = safeReadFile(path.join(/*turbopackIgnore: true*/ dirs.tags(), md5(tag)), 'utf8').then(parseStamp)
   stamps.set(tag, { readAt: Date.now(), stamp })
   stamp.catch(() => stamps.delete(tag))
   return stamp
 }
 
+async function readStampsKV(tags) {
+  const now = Date.now()
+  const result = new Array(tags.length)
+  const missingIdx = []
+  const missingKeys = []
+  for (let i = 0; i < tags.length; i++) {
+    const known = stamps.get(tags[i])
+    if (known && now - known.readAt < STAMP_MEMO_MS) {
+      result[i] = await known.stamp
+    } else {
+      missingIdx.push(i)
+      missingKeys.push(`tag:${md5(tags[i])}`)
+    }
+  }
+  if (missingKeys.length > 0) {
+    if (stamps.size > 10000) stamps.clear()
+    const raw = await kv.cmd('MGET', ...missingKeys)
+    const readAt = Date.now()
+    for (let j = 0; j < missingIdx.length; j++) {
+      const idx = missingIdx[j]
+      const buf = Array.isArray(raw) ? raw[j] : null
+      const parsed = parseStamp(buf ? buf.toString('utf8') : '')
+      stamps.set(tags[idx], { readAt, stamp: parsed })
+      result[idx] = parsed
+    }
+  }
+  return result
+}
+
 /** What the stamps of the tags say about an entry of the moment timestamp: 'expired', 'stale' or 'fresh'. */
 async function tagState(tags, timestamp) {
-  const found = await Promise.all(tags.map(readStamp))
+  if (!tags.length) return 'fresh'
+  if (!kv && !CACHE_DIR) return 'fresh'
+  const found = kv ? await readStampsKV(tags) : await Promise.all(tags.map(readStampFile))
   const now = Date.now()
   const ts = Math.floor(timestamp)
   if (found.some(({ expired }) => expired >= ts && expired <= now)) return 'expired'
@@ -178,7 +362,7 @@ export default class CacheHandler {
         CacheHandler.buildId = readFileSync(/*turbopackIgnore: true*/ path.join(/*turbopackIgnore: true*/ distDir, '..', 'BUILD_ID'), 'utf8').trim()
       } catch {}
 
-      if (CACHE_DIR) {
+      if (!kv && CACHE_DIR) {
         atomicWrite(path.join(/*turbopackIgnore: true*/ dirs.builds(), CacheHandler.buildId), Date.now().toString()).catch(
           () => {},
         )
@@ -212,7 +396,6 @@ export default class CacheHandler {
         if (Date.now() - ts < BUILD_GRACE_MS) continue
         await fs.rm(/*turbopackIgnore: true*/ path.join(/*turbopackIgnore: true*/ CACHE_DIR, 'data', buildId), { recursive: true, force: true })
         await fs.rm(/*turbopackIgnore: true*/ path.join(/*turbopackIgnore: true*/ dirs.builds(), buildId), { force: true })
-        // The seed Job's once-per-build marker goes with the build.
         await fs.rm(/*turbopackIgnore: true*/ path.join(/*turbopackIgnore: true*/ CACHE_DIR, '_seeded', buildId), { force: true })
       } catch {}
     }
@@ -229,7 +412,6 @@ export default class CacheHandler {
       const file = path.join(/*turbopackIgnore: true*/ dirs.useCache(), name)
       try {
         const { mtimeMs } = await fs.stat(/*turbopackIgnore: true*/ file)
-        // A temporary file has the moment of its write.
         if (mtimeMs < Date.now() - (name.endsWith('.tmp') ? BUILD_GRACE_MS : 0)) await fs.rm(/*turbopackIgnore: true*/ file, { force: true })
       } catch {}
     }
@@ -268,10 +450,21 @@ export default class CacheHandler {
   resetRequestCache() {}
 
   // ---------------------------------------------------------------------------
-  // Fetch cache (plain JSON, shared across builds)
+  // Fetch cache (plain JSON, shared across builds and replicas)
   // ---------------------------------------------------------------------------
 
   async #getFetch(key, ctx) {
+    if (kv) {
+      const raw = await kv.cmd('GET', `fetch:${md5(key)}`)
+      if (!raw) return null
+      const parsed = JSON.parse(raw.toString('utf8'), reviver)
+      const data = parsed.data
+      const ts = parsed.ts
+      const combinedTags = [...(data.tags || []), ...(ctx?.tags || []), ...(ctx?.softTags || [])]
+      if (combinedTags.some((t) => CacheHandler.revalidatedTags.includes(t))) return null
+      if ((await tagState(combinedTags, ts)) !== 'fresh') return null
+      return { lastModified: ts, value: data }
+    }
     if (!CACHE_DIR) return null
     const filePath = path.join(/*turbopackIgnore: true*/ dirs.fetch(), `${md5(key)}.json`)
     const data = JSON.parse(await fs.readFile(/*turbopackIgnore: true*/ filePath, 'utf8'), reviver)
@@ -285,17 +478,26 @@ export default class CacheHandler {
   }
 
   async #setFetch(key, data, ctx) {
-    if (!CACHE_DIR) return
     const toStore = { ...data, tags: ctx?.tags || data.tags || [] }
+    if (kv) {
+      const ttl =
+        typeof ctx?.revalidate === 'number' && ctx.revalidate > 0
+          ? Math.min(Math.ceil(ctx.revalidate), MAX_TTL_SEC)
+          : DEFAULT_TTL_SEC
+      const payload = JSON.stringify({ ts: Date.now(), data: toStore }, replacer)
+      await kv.cmd('SET', `fetch:${md5(key)}`, payload, 'EX', String(ttl))
+      return
+    }
+    if (!CACHE_DIR) return
     await atomicWrite(path.join(/*turbopackIgnore: true*/ dirs.fetch(), `${md5(key)}.json`), JSON.stringify(toStore, replacer))
   }
 
   // ---------------------------------------------------------------------------
-  // Page / route cache (plain JSON, namespaced by build id)
+  // Page / route cache (disabled when Bunny Edge Storage Cache is active)
   // ---------------------------------------------------------------------------
 
   async #getPage(key) {
-    if (edgeCacheActive() || !CACHE_DIR) return null
+    if (edgeCacheActive() || kv || !CACHE_DIR) return null
     const filePath = path.join(/*turbopackIgnore: true*/ dirs.data(CacheHandler.buildId), `${md5(key)}.json`)
     const data = JSON.parse(await fs.readFile(/*turbopackIgnore: true*/ filePath, 'utf8'), reviver)
     const { mtimeMs } = await fs.stat(/*turbopackIgnore: true*/ filePath)
@@ -311,7 +513,7 @@ export default class CacheHandler {
   }
 
   async #setPage(key, data) {
-    if (edgeCacheActive() || !CACHE_DIR) return
+    if (edgeCacheActive() || kv || !CACHE_DIR) return
     await atomicWrite(
       path.join(/*turbopackIgnore: true*/ dirs.data(CacheHandler.buildId), `${md5(key)}.json`),
       JSON.stringify(data, replacer),
@@ -323,18 +525,20 @@ export default class CacheHandler {
 const pendingSets = new Map()
 
 // The arguments of a cached function are part of the key, so the key can hold text of a visitor: sha256.
-const useCacheFile = (key) => path.join(/*turbopackIgnore: true*/ dirs.useCache(), createHash('sha256').update(key).digest('hex'))
+const useCacheFile = (key) => path.join(/*turbopackIgnore: true*/ dirs.useCache(), sha256(key))
+const useCacheKVKey = (key) => `uc:${CacheHandler.buildId}:${sha256(key)}`
 
-/** The `"use cache"` handler. A file holds one line of JSON with the facts of the entry, then the bytes of its value. */
+/** The `"use cache"` handler. Stores one line of JSON with entry metadata, then raw value bytes. */
 export const useCache = {
   async get(key, softTags) {
-    if (!CACHE_DIR) return undefined
+    if (!kv && !CACHE_DIR) return undefined
     try {
       await pendingSets.get(key)
-      const file = await safeReadFile(useCacheFile(key))
+      const file = kv ? await kv.cmd('GET', useCacheKVKey(key)) : await safeReadFile(useCacheFile(key))
       if (!file) return undefined
       const end = file.indexOf(10)
-      const entry = JSON.parse(file.toString('utf8', 0, end))
+      if (end < 0) return undefined
+      const entry = JSON.parse(file.subarray(0, end).toString('utf8'))
       if (Date.now() > entry.timestamp + entry.expire * 1000) return undefined
       const state = await tagState([...entry.tags, ...softTags], entry.timestamp)
       if (state === 'expired') return undefined
@@ -356,7 +560,7 @@ export const useCache = {
   },
 
   async set(key, pendingEntry) {
-    if (!CACHE_DIR) {
+    if (!kv && !CACHE_DIR) {
       pendingEntry.catch(() => {})
       return
     }
@@ -369,10 +573,16 @@ export const useCache = {
       if (entry.expire === 0) return
       const chunks = [Buffer.from(`${JSON.stringify(entry)}\n`)]
       for await (const chunk of value) chunks.push(chunk)
-      const file = useCacheFile(key)
-      await atomicWrite(file, Buffer.concat(chunks))
-      const keepUntil = new Date(Math.min(entry.timestamp + entry.expire * 1000, Date.now() + MAX_KEEP_MS))
-      await fs.utimes(/*turbopackIgnore: true*/ file, keepUntil, keepUntil)
+      const payload = Buffer.concat(chunks)
+      if (kv) {
+        const ttl = Math.min(Math.max(1, Math.ceil(entry.expire || DEFAULT_TTL_SEC)), MAX_TTL_SEC)
+        await kv.cmd('SET', useCacheKVKey(key), payload, 'EX', String(ttl))
+      } else {
+        const file = useCacheFile(key)
+        await atomicWrite(file, payload)
+        const keepUntil = new Date(Math.min(entry.timestamp + entry.expire * 1000, Date.now() + MAX_KEEP_MS))
+        await fs.utimes(/*turbopackIgnore: true*/ file, keepUntil, keepUntil)
+      }
     } catch (err) {
       console.error('[cache-handler] use cache set error:', err.message)
     } finally {

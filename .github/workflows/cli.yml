@@ -2,7 +2,7 @@ name: cli
 
 on:
   pull_request:
-    paths: [cli/**, install.sh, .github/workflows/cli.yml]
+    paths: [cli/**, install.sh, install.ps1, .github/workflows/cli.yml]
   push:
     tags: ["v*"]
 
@@ -10,8 +10,33 @@ permissions:
   contents: read
 
 jobs:
+  test-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: cli
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: cli/go.mod
+          cache-dependency-path: cli/go.sum
+      - run: go vet ./...
+      - run: go test ./...
+      - name: Check install.ps1 syntax
+        shell: pwsh
+        working-directory: .
+        run: |
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path install.ps1), [ref]$null, [ref]$errors)
+          if ($errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Error $_.Message }
+            exit 1
+          }
+
   cli:
     runs-on: ubuntu-latest
+    needs: [test-windows]
     permissions:
       contents: write
     defaults:
@@ -25,14 +50,19 @@ jobs:
           cache-dependency-path: cli/go.sum
       - run: test -z "$(gofmt -l .)"
       - run: go vet ./...
+      - run: GOOS=windows GOARCH=amd64 go vet ./...
       - run: go test -race ./...
       - run: shellcheck ../install.sh
       - name: Build
         run: |
-          for target in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64; do
-            GOOS=${target%/*} GOARCH=${target#*/} CGO_ENABLED=0 go build -trimpath \
+          for target in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64 windows/arm64; do
+            os=${target%/*}
+            arch=${target#*/}
+            ext=""
+            [ "$os" = windows ] && ext=".exe"
+            GOOS=$os GOARCH=$arch CGO_ENABLED=0 go build -trimpath \
               -ldflags "-s -w -X main.version=$GITHUB_REF_NAME" \
-              -o "dist/deployyy-${target%/*}-${target#*/}" .
+              -o "dist/deployyy-${os}-${arch}${ext}" .
           done
           cd dist && sha256sum deployyy-* > SHA256SUMS
       - name: Release

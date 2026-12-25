@@ -31,10 +31,12 @@ const rcloneVersion = "v1.75.2"
 var (
 	rcloneDownloads = "https://downloads.rclone.org"
 	rcloneSums      = map[string]string{
-		"linux-amd64": "349ac8fba6ff65d6247043f1750cdcb518ec5d500ef91463a10d37c0ccdf3702",
-		"linux-arm64": "7e1e8d69654941b7b7df84ee74c5f7fb09cce7d5496947fb7bf16b55ff427d10",
-		"osx-amd64":   "574e1f31cf1c464e5fb0325cb66fcbdeaf1efa1802bd9b17f13c256fd74b6561",
-		"osx-arm64":   "610ab7d48615135dfc60b763858b11a426a0d3d1160c1bb76fb0ae6011b02edd",
+		"linux-amd64":   "349ac8fba6ff65d6247043f1750cdcb518ec5d500ef91463a10d37c0ccdf3702",
+		"linux-arm64":   "7e1e8d69654941b7b7df84ee74c5f7fb09cce7d5496947fb7bf16b55ff427d10",
+		"osx-amd64":     "574e1f31cf1c464e5fb0325cb66fcbdeaf1efa1802bd9b17f13c256fd74b6561",
+		"osx-arm64":     "610ab7d48615135dfc60b763858b11a426a0d3d1160c1bb76fb0ae6011b02edd",
+		"windows-amd64": "8a9db2bad1dc79a65b3348fd857069598e2aab7cf4d118b77b1df23055aff818",
+		"windows-arm64": "7eb9844c9e5b723b9ef28821891caa17f6d9d1a375c49365cbe04114cec8dcd9",
 	}
 	// How often the CLI sends the progress of a copy, and how long it waits for the receiver of a transfer.
 	reportEvery  = 10 * time.Second
@@ -48,12 +50,26 @@ const transferRemote = "deployyy"
 
 // rclonePlatform is the name of a release archive for an operating system and a CPU, as Go or `uname -sm` names them.
 func rclonePlatform(system, machine string) (string, error) {
-	system = map[string]string{"darwin": "osx", "Darwin": "osx", "linux": "linux", "Linux": "linux"}[system]
+	system = map[string]string{
+		"darwin":  "osx",
+		"Darwin":  "osx",
+		"linux":   "linux",
+		"Linux":   "linux",
+		"windows": "windows",
+		"Windows": "windows",
+	}[system]
 	machine = map[string]string{"amd64": "amd64", "x86_64": "amd64", "arm64": "arm64", "aarch64": "arm64"}[machine]
 	if system == "" || machine == "" {
-		return "", errors.New("rclone has no release for this server. Use --prepare and install rclone yourself")
+		return "", errors.New("rclone has no release for this system. Use --prepare and install rclone yourself")
 	}
 	return system + "-" + machine, nil
+}
+
+func rcloneBinary(platform string) string {
+	if strings.HasPrefix(platform, "windows-") {
+		return "rclone.exe"
+	}
+	return "rclone"
 }
 
 // rcloneProgram returns the rclone program of platform, from the cache or from a checked download.
@@ -63,7 +79,8 @@ func rcloneProgram(ctx context.Context, platform string) (string, error) {
 		return "", err
 	}
 	name := "rclone-" + rcloneVersion + "-" + platform
-	program := filepath.Join(cache, "deployyy", name, "rclone")
+	binary := rcloneBinary(platform)
+	program := filepath.Join(cache, "deployyy", name, binary)
 	if _, err := os.Stat(program); err == nil {
 		return program, nil
 	}
@@ -79,9 +96,9 @@ func rcloneProgram(ctx context.Context, platform string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	i := slices.IndexFunc(files.File, func(f *zip.File) bool { return f.Name == name+"/rclone" })
+	i := slices.IndexFunc(files.File, func(f *zip.File) bool { return f.Name == name+"/"+binary })
 	if i < 0 {
-		return "", fmt.Errorf("%s.zip holds no rclone", name)
+		return "", fmt.Errorf("%s.zip holds no %s", name, binary)
 	}
 	reader, err := files.File[i].Open()
 	if err != nil {
@@ -108,8 +125,15 @@ func rcloneProgram(ctx context.Context, platform string) (string, error) {
 
 // locationPath splits `<location>:<path>`. ok is false for a local path.
 func locationPath(argument string) (location, folder string, ok bool) {
+	if runtime.GOOS == "windows" && filepath.VolumeName(argument) != "" {
+		return "", "", false
+	}
 	location, folder, ok = strings.Cut(argument, ":")
-	if !ok || location == "" || strings.Contains(location, "/") {
+	if !ok || location == "" || strings.ContainsAny(location, `/\`) {
+		return "", "", false
+	}
+	if len(location) == 1 && ((location[0] >= 'A' && location[0] <= 'Z') || (location[0] >= 'a' && location[0] <= 'z')) &&
+		(strings.HasPrefix(folder, `\`) || strings.HasPrefix(folder, `/`)) {
 		return "", "", false
 	}
 	return location, strings.Trim(folder, "/"), true
@@ -465,7 +489,11 @@ func runTransfer(ctx context.Context, project, location, access string, run func
 
 // runLocal runs the local rclone with arguments, the keys of connection and the remotes of env.
 func runLocal(ctx context.Context, connection transferConnection, read func(io.Reader) copyReport, env []string, arguments ...string) error {
-	program, err := rcloneProgram(ctx, rcloneLocalPlatform())
+	platform, err := rclonePlatform(runtime.GOOS, runtime.GOARCH)
+	if err != nil {
+		return err
+	}
+	program, err := rcloneProgram(ctx, platform)
 	if err != nil {
 		return err
 	}
@@ -483,25 +511,13 @@ func runLocal(ctx context.Context, connection transferConnection, read func(io.R
 	return command.Wait()
 }
 
-func rcloneLocalPlatform() string {
-	platform, _ := rclonePlatform(runtime.GOOS, runtime.GOARCH)
-	return platform
-}
-
-// sshOptions share one login of the person between the calls of a transfer.
-func sshOptions(control string) []string {
-	return []string{"-o", "ControlMaster=auto", "-o", "ControlPath=" + control, "-o", "ControlPersist=60"}
-}
-
 // runRemote places rclone and the keys of connection in a temporary folder on the server of the person, runs the copy there and removes the folder.
 func runRemote(ctx context.Context, server string, connection transferConnection, read func(io.Reader) copyReport, arguments ...string) error {
-	// macOS limits a socket path to 104 bytes, and its TMPDIR takes 49 of them.
-	control, err := os.MkdirTemp("/tmp", "deployyy-")
+	options, cleanup, err := sshControlOptions()
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(control)
-	options := sshOptions(filepath.Join(control, "%C"))
+	defer cleanup()
 	ssh := func(stdin io.Reader, script string) (string, error) {
 		command := exec.CommandContext(ctx, "ssh", append(append(slices.Clone(options), server), "sh -c "+shellQuote(script))...)
 		command.Stdin, command.Stderr = stdin, os.Stderr

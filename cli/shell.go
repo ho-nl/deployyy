@@ -4,21 +4,17 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/url"
 	"os"
-	"os/signal"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/coder/websocket"
@@ -254,13 +250,10 @@ A file that a process writes, such as a file in var/log, is in the instance of t
 			// Each local terminal window has its own terminal in the shell, and each script types in the terminal `script`.
 			terminal := "script"
 			if interactive {
-				var window syscall.Stat_t
-				if err := syscall.Fstat(int(os.Stdin.Fd()), &window); err != nil {
+				terminal, err = terminalID()
+				if err != nil {
 					return err
 				}
-				host, _ := os.Hostname()
-				sum := sha256.Sum256(fmt.Appendf(nil, "%s %d", host, window.Rdev))
-				terminal = "cli-" + hex.EncodeToString(sum[:4])
 			}
 			socket, _, err := websocket.Dial(ctx, attached.EnvironmentShellAttach.URL+"?ticket="+url.QueryEscape(attached.EnvironmentShellAttach.Ticket)+"&terminal="+terminal, nil)
 			if err != nil {
@@ -377,25 +370,17 @@ A file that a process writes, such as a file in var/log, is in the instance of t
 				}
 			}
 
+			restoreTerminal := prepareTerminal()
+			defer restoreTerminal()
 			saved, err := term.MakeRaw(int(os.Stdin.Fd()))
 			if err != nil {
 				return err
 			}
 			defer term.Restore(int(os.Stdin.Fd()), saved)
-			resized := make(chan os.Signal, 1)
-			signal.Notify(resized, syscall.SIGWINCH)
-			defer signal.Stop(resized)
-			resized <- syscall.SIGWINCH
-			go func() {
-				for range resized {
-					columns, rows, err := term.GetSize(int(os.Stdout.Fd()))
-					if err != nil {
-						continue
-					}
-					frame, _ := json.Marshal(map[string]any{"type": "resize", "cols": columns, "rows": rows})
-					_ = socket.Write(ctx, websocket.MessageText, frame)
-				}
-			}()
+			watchResize(ctx, func(columns, rows int) {
+				frame, _ := json.Marshal(map[string]any{"type": "resize", "cols": columns, "rows": rows})
+				_ = socket.Write(ctx, websocket.MessageText, frame)
+			})
 			go func() {
 				buffer := make([]byte, 32*1024)
 				for {

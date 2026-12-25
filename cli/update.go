@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -48,8 +47,21 @@ func updateCheckFile() (string, error) {
 	return filepath.Join(dir, "update-check"), err
 }
 
+func binaryName(goos, goarch string) string {
+	name := fmt.Sprintf("deployyy-%s-%s", goos, goarch)
+	if goos == "windows" {
+		name += ".exe"
+	}
+	return name
+}
+
 // Starts `deployyy update` in the background, at most one time each day.
 func startUpdate() {
+	if program, err := executable(); err == nil {
+		if resolved, err := filepath.EvalSymlinks(program); err == nil {
+			cleanupOldExecutable(resolved)
+		}
+	}
 	file, err := updateCheckFile()
 	if err != nil || version == "dev" {
 		return
@@ -62,7 +74,7 @@ func startUpdate() {
 		return
 	}
 	update := exec.Command(program, "update")
-	update.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	detachProcess(update)
 	_ = update.Start()
 }
 
@@ -93,7 +105,7 @@ func updateCommand() *cobra.Command {
 				return nil
 			}
 
-			name := fmt.Sprintf("deployyy-%s-%s", runtime.GOOS, runtime.GOARCH)
+			name := binaryName(runtime.GOOS, runtime.GOARCH)
 			program, err := download(ctx, fmt.Sprintf("%s/download/%s/%s", releases, latest, name))
 			if err != nil {
 				return err
@@ -119,7 +131,7 @@ func updateCommand() *cobra.Command {
 			if err := os.WriteFile(fresh, program, 0o755); err != nil {
 				return err
 			}
-			if err := os.Rename(fresh, installed); err != nil {
+			if err := replaceExecutable(fresh, installed); err != nil {
 				os.Remove(fresh)
 				return err
 			}

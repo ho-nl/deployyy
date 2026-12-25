@@ -20,6 +20,7 @@ import (
 var version = "dev"
 
 func main() {
+	enableTerminalANSI()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	err := rootCommand().ExecuteContext(ctx)
 	stop()

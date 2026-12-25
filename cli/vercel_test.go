@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,6 +24,9 @@ import (
 
 // fakeVercel puts a Vercel CLI in PATH that answers each address from answers and records the addresses.
 func fakeVercel(t *testing.T, answers map[string]string) func() string {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake vercel CLI uses sh")
+	}
 	folder := t.TempDir()
 	script := `#!/bin/sh
 if [ "$2" = "--help" ]; then echo "vercel api [endpoint] [options]"; exit 0; fi
@@ -75,7 +79,7 @@ func checkVariables(t *testing.T, raw any) {
 }
 
 func (console *fakeConsole) start(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t)
 	t.Setenv("DEPLOYYY_TOKEN", "token")
 	console.inputs = map[string][]any{}
 	if console.branches == nil {
@@ -347,10 +351,13 @@ func TestImportVercelCreates(t *testing.T) {
 
 // An older Vercel CLI deploys the folder "api" for the command api, so the import stops before the first call.
 func TestImportVercelNeedsTheCommandAPI(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake vercel CLI uses sh")
+	}
 	folder := t.TempDir()
 	os.WriteFile(filepath.Join(folder, "vercel"), []byte("#!/bin/sh\n[ \"$2\" = --help ] || touch "+folder+"/deployed\necho 'vercel deploy [project-path]'\n"), 0o755)
 	t.Setenv("PATH", folder+":/usr/bin:/bin")
-	t.Setenv("HOME", t.TempDir())
+	setHome(t)
 	if _, err := run(t, "", "import", "vercel", "--vercel-team", "acme-vercel", "--team", "acme"); err == nil || !strings.Contains(err.Error(), "newest Vercel CLI") {
 		t.Errorf("an older Vercel CLI: %v", err)
 	}
@@ -360,6 +367,9 @@ func TestImportVercelNeedsTheCommandAPI(t *testing.T) {
 }
 
 func TestImportVercelNeedsASignIn(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake vercel CLI uses sh")
+	}
 	folder := t.TempDir()
 	os.WriteFile(filepath.Join(folder, "vercel"), []byte("#!/bin/sh\n[ \"$2\" = --help ] && echo 'vercel api [endpoint]' && exit 0\n[ $1 = whoami ] || touch "+folder+"/called\nexit 1\n"), 0o755)
 	t.Setenv("PATH", folder+":/usr/bin:/bin")

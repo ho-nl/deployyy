@@ -53,8 +53,17 @@ func run(t *testing.T, input string, args ...string) (string, error) {
 	return <-output, err
 }
 
+// setHome points HOME and USERPROFILE to a fresh temporary directory.
+func setHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	return home
+}
+
 func TestSignInThenGraphQLThenSignOut(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	home := setHome(t)
 	var challenge string
 	var deleted, revoked bool
 	access := "access-1"
@@ -148,7 +157,7 @@ func TestSignInThenGraphQLThenSignOut(t *testing.T) {
 	}
 
 	// An expired access token: the next call takes a new one with the refresh token and saves the pair.
-	file := filepath.Join(os.Getenv("HOME"), ".config", "deployyy", "accounts.json")
+	file := filepath.Join(home, ".config", "deployyy", "accounts.json")
 	accounts, _ := os.ReadFile(file)
 	saved := map[string]map[string]any{}
 	json.Unmarshal(accounts, &saved)
@@ -175,7 +184,7 @@ func TestSignInThenGraphQLThenSignOut(t *testing.T) {
 }
 
 func TestSubscriptionPrintsEachEvent(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t)
 	t.Setenv("DEPLOYYY_TOKEN", "token")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
@@ -194,7 +203,10 @@ func TestSubscriptionPrintsEachEvent(t *testing.T) {
 }
 
 func TestShellRunsAScript(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	if runtime.GOOS == "windows" {
+		t.Skip("mock remote shell uses sh")
+	}
+	setHome(t)
 	t.Setenv("DEPLOYYY_TOKEN", "token")
 	polls := 0
 	script := "echo catalog_product_price\n" + strings.Repeat("# a long script\n", 100) + "printf Ready; cd /; exit 3"
@@ -275,11 +287,15 @@ func TestShellRunsAScript(t *testing.T) {
 }
 
 func TestUpdate(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	installed := filepath.Join(t.TempDir(), "deployyy")
+	setHome(t)
+	exeName := "deployyy"
+	if runtime.GOOS == "windows" {
+		exeName += ".exe"
+	}
+	installed := filepath.Join(t.TempDir(), exeName)
 	os.WriteFile(installed, []byte("old"), 0o755)
 	executable = func() (string, error) { return installed, nil }
-	name := fmt.Sprintf("deployyy-%s-%s", runtime.GOOS, runtime.GOARCH)
+	name := binaryName(runtime.GOOS, runtime.GOARCH)
 	sum := sha256.Sum256([]byte("new"))
 	sums := hex.EncodeToString(sum[:]) + "  " + name + "\n"
 	mux := http.NewServeMux()
@@ -314,8 +330,10 @@ func TestUpdate(t *testing.T) {
 	if program, _ := os.ReadFile(installed); string(program) != "new" {
 		t.Errorf("the update installed %q", program)
 	}
-	if mode, _ := os.Stat(installed); mode.Mode().Perm() != 0o755 {
-		t.Errorf("mode %v", mode.Mode())
+	if runtime.GOOS != "windows" {
+		if mode, _ := os.Stat(installed); mode.Mode().Perm() != 0o755 {
+			t.Errorf("mode %v", mode.Mode())
+		}
 	}
 }
 
@@ -401,7 +419,7 @@ func (f *fakeFiles) serve(mux *http.ServeMux, server func() string) {
 
 // An upload resumes: the parts that the store holds are not sent again, a part that fails is sent again, and each part has a length.
 func TestFilesUploadResumes(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t)
 	t.Setenv("DEPLOYYY_TOKEN", "token")
 	pollEvery = time.Millisecond
 	content := []byte("0123456789abcdefghij")
@@ -436,7 +454,7 @@ func TestFilesUploadResumes(t *testing.T) {
 
 // An import into the running database uploads a local file, names the choice, sends the -v values with the request, and follows the change until it ends.
 func TestDatabaseImportIntoTheRunningDatabase(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t)
 	t.Setenv("DEPLOYYY_TOKEN", "token")
 	pollEvery = time.Millisecond
 	local := filepath.Join(t.TempDir(), "shop_9999.sql.gz")
@@ -502,7 +520,7 @@ func TestDatabaseImportIntoTheRunningDatabase(t *testing.T) {
 }
 
 func TestRefreshFollowsAMovedSignInService(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	home := setHome(t)
 	mux := http.NewServeMux()
 	server := httptest.NewServer(mux)
 	defer server.Close()
@@ -531,7 +549,7 @@ func TestRefreshFollowsAMovedSignInService(t *testing.T) {
 		io.WriteString(w, `{"data":{"viewer":{"id":"v"}}}`)
 	})
 	// The saved endpoints name a host that no longer answers.
-	file := filepath.Join(os.Getenv("HOME"), ".config", "deployyy", "accounts.json")
+	file := filepath.Join(home, ".config", "deployyy", "accounts.json")
 	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -571,7 +589,7 @@ exit 1
 	for platform := range rcloneSums {
 		var archive bytes.Buffer
 		files := zip.NewWriter(&archive)
-		entry, _ := files.CreateHeader(&zip.FileHeader{Name: "rclone-" + rcloneVersion + "-" + platform + "/rclone"})
+		entry, _ := files.CreateHeader(&zip.FileHeader{Name: "rclone-" + rcloneVersion + "-" + platform + "/" + rcloneBinary(platform)})
 		io.WriteString(entry, script)
 		files.Close()
 		sum := sha256.Sum256(archive.Bytes())
@@ -584,8 +602,10 @@ exit 1
 // transferAPI stubs the API of a transfer and the downloads of rclone. It returns the file of the arguments of rclone, the start and the updates.
 func transferAPI(t *testing.T) (string, *map[string]any, *[]map[string]any) {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	setHome(t)
+	cache := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cache)
+	t.Setenv("LOCALAPPDATA", cache)
 	t.Setenv("DEPLOYYY_TOKEN", "token")
 	pollEvery = time.Millisecond
 	sums := maps.Clone(rcloneSums)
@@ -634,6 +654,9 @@ func transferAPI(t *testing.T) (string, *map[string]any, *[]map[string]any) {
 
 // An upload of a folder to a location starts a transfer, runs rclone on its endpoint, reports the failed file and ends the transfer.
 func TestFilesUploadCopiesThroughATransfer(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake rclone uses sh")
+	}
 	record, started, updates := transferAPI(t)
 	source := t.TempDir()
 	_, err := run(t, "", "files", "upload", source, "images:storage/app/beeld/", "--project", "acme/shop", "--transfers", "8")
@@ -698,7 +721,7 @@ func TestFilesUploadFromAServer(t *testing.T) {
 // --from-s3 starts a transfer with the bucket of another S3 store as its source, with the keys of the environment, and prints the
 // progress of the copy of the platform until the copy ends.
 func TestFilesUploadFromABucket(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t)
 	t.Setenv("DEPLOYYY_TOKEN", "token")
 	copyPollEvery = time.Millisecond
 	mux := http.NewServeMux()
@@ -762,10 +785,13 @@ func TestFilesUploadFromABucket(t *testing.T) {
 
 func TestLocationPath(t *testing.T) {
 	for argument, want := range map[string]string{
-		"images:storage/app/beeld/": "images storage/app/beeld true",
-		"files@rc:":                 "files@rc  true",
-		"./beeld":                   "  false",
-		"/var/www/a:b":              "  false",
+		"images:storage/app/beeld/":  "images storage/app/beeld true",
+		"files@rc:":                  "files@rc  true",
+		"./beeld":                    "  false",
+		"/var/www/a:b":               "  false",
+		`C:\Users\dev\backup.sql.gz`: "  false",
+		`C:/Users/dev/backup.sql.gz`: "  false",
+		`.\dir\a:b`:                  "  false",
 	} {
 		location, folder, ok := locationPath(argument)
 		if got := fmt.Sprint(location, " ", folder, " ", ok); got != want {
@@ -774,8 +800,35 @@ func TestLocationPath(t *testing.T) {
 	}
 }
 
+func TestBinaryNameAndRclonePlatforms(t *testing.T) {
+	for _, tc := range []struct {
+		goos, goarch, wantBin, wantRclone, wantRcloneExe string
+	}{
+		{"darwin", "amd64", "deployyy-darwin-amd64", "osx-amd64", "rclone"},
+		{"darwin", "arm64", "deployyy-darwin-arm64", "osx-arm64", "rclone"},
+		{"linux", "amd64", "deployyy-linux-amd64", "linux-amd64", "rclone"},
+		{"linux", "arm64", "deployyy-linux-arm64", "linux-arm64", "rclone"},
+		{"windows", "amd64", "deployyy-windows-amd64.exe", "windows-amd64", "rclone.exe"},
+		{"windows", "arm64", "deployyy-windows-arm64.exe", "windows-arm64", "rclone.exe"},
+	} {
+		if got := binaryName(tc.goos, tc.goarch); got != tc.wantBin {
+			t.Errorf("binaryName(%s, %s) = %q, want %q", tc.goos, tc.goarch, got, tc.wantBin)
+		}
+		platform, err := rclonePlatform(tc.goos, tc.goarch)
+		if err != nil || platform != tc.wantRclone {
+			t.Errorf("rclonePlatform(%s, %s) = %q, %v; want %q", tc.goos, tc.goarch, platform, err, tc.wantRclone)
+		}
+		if got := rcloneBinary(platform); got != tc.wantRcloneExe {
+			t.Errorf("rcloneBinary(%s) = %q, want %q", platform, got, tc.wantRcloneExe)
+		}
+		if rcloneSums[platform] == "" {
+			t.Errorf("rcloneSums lacks %s", platform)
+		}
+	}
+}
+
 func TestLogsPrintsEachPageThenFollows(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t)
 	t.Setenv("DEPLOYYY_TOKEN", "token")
 	line := func(at, level, text string) string {
 		return fmt.Sprintf(`{"at":%q,"level":%q,"source":"magento-web","text":%q,"environment":{"branch":"main","app":{"slug":"magento","project":{"slug":"shop"}}}}`, at, level, text)
@@ -883,7 +936,7 @@ func TestLogsPrintsEachPageThenFollows(t *testing.T) {
 }
 
 func TestLogsPrintsTheFirstPageBeforeTheNextPageArrives(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t)
 	t.Setenv("DEPLOYYY_TOKEN", "token")
 	firstLine := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -946,7 +999,7 @@ func stderr(t *testing.T, input string, args ...string) (string, error) {
 
 // A shell that does not open in time is cancelled, and the CLI names what the shell waits for and the change.
 func TestShellStopsWhenItDoesNotOpen(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t)
 	t.Setenv("DEPLOYYY_TOKEN", "token")
 	pollEvery, shellWait = time.Millisecond, 20*time.Millisecond
 	t.Cleanup(func() { pollEvery, shellWait = time.Second, 5*time.Minute })
@@ -980,7 +1033,7 @@ func TestShellStopsWhenItDoesNotOpen(t *testing.T) {
 
 // An import prints the address of the change and each sentence of a step that waits, such as an approval.
 func TestDatabaseImportPrintsWhatItWaitsFor(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t)
 	t.Setenv("DEPLOYYY_TOKEN", "token")
 	pollEvery = time.Millisecond
 	polls := 0
@@ -1027,7 +1080,7 @@ func TestDatabaseImportPrintsWhatItWaitsFor(t *testing.T) {
 
 // The command prints the path of each environment below the scope, and refuses a list that is longer than one page.
 func TestEnvironmentsListsEachPath(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t)
 	t.Setenv("DEPLOYYY_TOKEN", "token")
 	more := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

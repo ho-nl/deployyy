@@ -210,6 +210,10 @@ func readDotEnv(file string) (map[string]string, error) {
 		if home, err := os.UserHomeDir(); err == nil {
 			file = filepath.Join(home, below)
 		}
+	} else if below, found := strings.CutPrefix(file, `~\`); found {
+		if home, err := os.UserHomeDir(); err == nil {
+			file = filepath.Join(home, below)
+		}
 	}
 	body, err := os.ReadFile(file)
 	if err != nil {

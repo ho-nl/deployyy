@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/oauth2"
@@ -35,11 +34,14 @@ type account struct {
 
 // The browser of the person. A test replaces it.
 var openBrowser = func(address string) {
-	name := "xdg-open"
-	if runtime.GOOS == "darwin" {
-		name = "open"
+	switch runtime.GOOS {
+	case "darwin":
+		_ = exec.Command("open", address).Start()
+	case "windows":
+		_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", address).Start()
+	default:
+		_ = exec.Command("xdg-open", address).Start()
 	}
-	_ = exec.Command(name, address).Start()
 }
 
 func apiOrigin() string {
@@ -69,7 +71,7 @@ func withAccounts(change func(accounts map[string]*account) error) error {
 		return err
 	}
 	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+	if err := lockFile(lock); err != nil {
 		return err
 	}
 	file := filepath.Join(dir, "accounts.json")

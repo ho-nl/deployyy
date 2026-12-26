@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -50,13 +51,17 @@ func rootCommand() *cobra.Command {
 
   deployyy login                                sign in through the browser
   deployyy environments [<team>[/<project>]]    the path <team>/<project>/<app>/<branch> of each environment
+  deployyy status <path> [--wait]               phase, address and active builds or deployments of an environment
+  deployyy env list|set|rm <scope>              variables of a team, project, app or environment
+  deployyy project create <team>/<project>      create a project and its first app from a repository
+  deployyy app create|address                   create an app or set its deployyy.app address stem
   deployyy shell <path>                         a shell, or the commands on standard input
   deployyy tunnel <path> [service]              a local TCP tunnel to a database or other service
   deployyy logs <path>                          the log lines of an environment, or of each environment below a scope
   deployyy files upload|download|ls --project   the files of a project
   deployyy database import --environment        a database file into an environment
   deployyy import vercel                        Vercel projects as apps
-  deployyy graphql                              each other read and write of the API
+  deployyy graphql [--sdl [Type]]               each other read, write or compact schema inspection of the API
 
 Variables:
   DEPLOYYY_TOKEN   an access token that the CLI sends in place of the saved sign-in
@@ -67,28 +72,74 @@ Each command starts deployyy update in the background, at most one time each day
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	root.AddCommand(loginCommand(), logoutCommand(), graphqlCommand(), environmentsCommand(), shellCommand(), tunnelCommand(), logsCommand(), filesCommand(), databaseCommand(), importCommand(), updateCommand())
+	root.AddCommand(
+		loginCommand(),
+		logoutCommand(),
+		graphqlCommand(),
+		environmentsCommand(),
+		statusCommand(),
+		envCommand(),
+		projectCommand(),
+		appCommand(),
+		shellCommand(),
+		tunnelCommand(),
+		logsCommand(),
+		filesCommand(),
+		databaseCommand(),
+		importCommand(),
+		updateCommand(),
+	)
 	return root
 }
 
 func graphqlCommand() *cobra.Command {
 	var variables []string
+	var file string
+	var sdl bool
+	var idempotencyKey string
 	command := &cobra.Command{
 		Use:   "graphql [document]",
-		Short: "Run a GraphQL query, mutation or subscription",
-		Long:  "Runs a GraphQL document on the API and prints the data and the errors of the response as JSON. The command exits with 1 when the response has errors. A subscription prints each event as one line until the stream ends or Ctrl-C. Without an argument, the document comes from standard input.\n\nThe API describes each type and each field: __type lists the fields of a type, and a field of kind OBJECT or LIST of OBJECT needs a selection of its own fields.",
+		Short: "Run a GraphQL query, mutation or subscription, or print compact SDL",
+		Long: `Runs a GraphQL document on the API and prints the data and the errors of the response as JSON. The command exits with 1 when the response has errors. A subscription prints each event as one line until the stream ends or Ctrl-C. Without an argument, the document comes from standard input, or from --file (-f).
+
+Mutations automatically send a generated Idempotency-Key HTTP header unless --idempotency-key is set, so idempotent writes work without adding idempotencyKey to the input.
+
+With --sdl, prints compact GraphQL SDL from introspection for the whole schema or for the named types (such as Mutation or AppSettingsInput).
+
+On Windows PowerShell 5.1, double quotes inside single-quoted native arguments are stripped. Pass the document via standard input (@' ... '@ | deployyy graphql) or --file (-f) instead.`,
 		Example: `  deployyy graphql '{ viewer { teams { nodes { slug } } } }'
-  deployyy graphql '{ __type(name: "Environment") { fields { name description type { kind name ofType { kind name } } } } }'
+  deployyy graphql --sdl Mutation AppSettingsInput
   deployyy graphql 'query ($team: String!) { viewer { teams(filter: { slug: $team }) { nodes { id } } } }' -v team=acme
-  deployyy graphql -v 'input={"environmentId":"…"}' < restart.graphql`,
-		Args: cobra.MaximumNArgs(1),
+  deployyy graphql -f query.graphql -v 'input={"environmentId":"…"}'
+  @'
+  { __type(name: "Environment") { name } }
+  '@ | deployyy graphql`,
+		Args: cobra.ArbitraryArgs,
 		RunE: func(command *cobra.Command, args []string) error {
+			ctx := command.Context()
+			if sdl {
+				if file != "" {
+					return errors.New("--sdl cannot be combined with --file")
+				}
+				return printSDL(ctx, os.Stdout, args)
+			}
 			var document string
-			if len(args) == 1 {
+			switch {
+			case file != "" && len(args) > 0:
+				return errors.New("Pass a document argument or --file, not both")
+			case file != "":
+				raw, err := os.ReadFile(file)
+				if err != nil {
+					return err
+				}
+				document = string(raw)
+			case len(args) > 1:
+				return errors.New("Pass at most one GraphQL document argument")
+			case len(args) == 1:
 				document = args[0]
-			} else if term.IsTerminal(int(os.Stdin.Fd())) {
+			case term.IsTerminal(int(os.Stdin.Fd())):
 				return command.Help()
-			} else {
+			default:
 				input, err := io.ReadAll(os.Stdin)
 				if err != nil {
 					return err
@@ -108,8 +159,13 @@ func graphqlCommand() *cobra.Command {
 				}
 				values[name] = parsed
 			}
-			ctx := command.Context()
-			answer, err := send(ctx, document, values)
+			headers := map[string]string{}
+			if idempotencyKey != "" {
+				headers["Idempotency-Key"] = idempotencyKey
+			} else if isMutation(document) {
+				headers["Idempotency-Key"] = rand.Text()
+			}
+			answer, err := sendWithHeaders(ctx, document, values, headers)
 			if err != nil {
 				return err
 			}
@@ -171,5 +227,8 @@ func graphqlCommand() *cobra.Command {
 		},
 	}
 	command.Flags().StringArrayVarP(&variables, "variable", "v", nil, "a variable of the document as name=value; a JSON value keeps its type")
+	command.Flags().StringVarP(&file, "file", "f", "", "read the GraphQL document from a file")
+	command.Flags().BoolVar(&sdl, "sdl", false, "print compact GraphQL SDL from introspection for the schema or named types")
+	command.Flags().StringVar(&idempotencyKey, "idempotency-key", "", "Idempotency-Key HTTP header value (generated automatically on mutations when omitted)")
 	return command
 }

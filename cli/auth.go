@@ -299,6 +299,10 @@ func (failure signedOut) Error() string { return string(failure) }
 
 // Sends a GraphQL document to the API as the signed-in person. The API answers a subscription with server-sent events. The caller closes the body.
 func send(ctx context.Context, document string, variables map[string]any) (*http.Response, error) {
+	return sendWithHeaders(ctx, document, variables, nil)
+}
+
+func sendWithHeaders(ctx context.Context, document string, variables map[string]any, headers map[string]string) (*http.Response, error) {
 	origin := apiOrigin()
 	token := os.Getenv("DEPLOYYY_TOKEN")
 	if token == "" {
@@ -349,6 +353,11 @@ func send(ctx context.Context, document string, variables map[string]any) (*http
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "application/json, text/event-stream")
 	request.Header.Set("Authorization", "Bearer "+token)
+	for name, value := range headers {
+		if value != "" {
+			request.Header.Set(name, value)
+		}
+	}
 	return http.DefaultClient.Do(request)
 }
 

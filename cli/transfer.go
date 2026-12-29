@@ -252,7 +252,7 @@ func updateTransfer(ctx context.Context, id string, report copyReport, end bool)
 	return err
 }
 
-// readCopy reads the JSON log of rclone: it keeps the newest stats and each file that failed, and passes each other line to standard error.
+// readCopy reads the JSON log of rclone: it keeps the newest stats and each file that failed without a later copy, and passes each other line to standard error.
 func readCopy(log io.Reader, location string, update func(copyReport)) copyReport {
 	var report copyReport
 	terminal := term.IsTerminal(int(os.Stderr.Fd()))
@@ -292,10 +292,14 @@ func readCopy(log io.Reader, location string, update func(copyReport)) copyRepor
 				fmt.Fprintf(os.Stderr, "%s %s\n", time.Now().UTC().Format(time.RFC3339), line)
 			}
 			update(report)
+		case entry.Level == "info" && strings.Contains(entry.Msg, "Copied"):
+			// A retry of rclone copied the file.
+			report.Failed = slices.DeleteFunc(report.Failed, func(name string) bool { return name == entry.Object })
+			report.FailedFiles = int64(len(report.Failed))
 		case entry.Level == "error" && entry.Object != "":
 			if !slices.Contains(report.Failed, entry.Object) {
-				report.FailedFiles++
 				report.Failed = append(report.Failed, entry.Object)
+				report.FailedFiles = int64(len(report.Failed))
 			}
 			fmt.Fprintf(os.Stderr, "\n%s: %s\n", entry.Object, entry.Msg)
 		case entry.Level == "error" || entry.Level == "critical":

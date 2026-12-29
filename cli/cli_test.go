@@ -576,13 +576,15 @@ func TestRefreshFollowsAMovedSignInService(t *testing.T) {
 	}
 }
 
-// fakeRclone serves a release archive of rclone for each platform: a script that writes its arguments and the endpoint of its remote, and logs the stats of a copy of 2 files with 1 failed file.
+// fakeRclone serves a release archive of rclone for each platform: a script that writes its arguments and the endpoint of its remote, and logs the stats of a copy of 2 files with 1 failed file. A retry copies the file later.jpg.
 func fakeRclone(t *testing.T, mux *http.ServeMux, record string) {
 	t.Helper()
 	script := `#!/bin/sh
 printf '%s\n' "$@" > ` + record + `
 echo "$RCLONE_CONFIG_DEPLOYYY_ENDPOINT $RCLONE_CONFIG_DEPLOYYY_ACCESS_KEY_ID" >> ` + record + `
 echo '{"level":"error","msg":"Failed to copy: denied","object":"b/broken.jpg"}' >&2
+echo '{"level":"error","msg":"Failed to copy: no space left on device","object":"b/later.jpg"}' >&2
+echo '{"level":"info","msg":"Copied (new)","object":"b/later.jpg"}' >&2
 echo '{"level":"notice","msg":"stats","stats":{"bytes":2048,"totalBytes":4096,"transfers":2,"totalTransfers":3,"errors":1,"speed":1024,"eta":2}}' >&2
 exit 1
 `

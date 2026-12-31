@@ -339,17 +339,18 @@ func TestUpdate(t *testing.T) {
 
 // fakeFiles is the Files area of one project and its object store: the upload of one file in parts of partSize bytes.
 type fakeFiles struct {
-	t        *testing.T
-	partSize int64
-	size     int64
-	phase    string
-	listed   []int          // the parts that the status lists: the parts at the last grant
-	stored   map[int][]byte // the parts in the store
-	failOnce map[int]bool
-	puts     []int
-	request  string
-	granted  []any
-	input    map[string]any
+	t         *testing.T
+	partSize  int64
+	size      int64
+	phase     string
+	nilStatus int            // polls that return status: null before the controller writes status
+	listed    []int          // the parts that the status lists: the parts at the last grant
+	stored    map[int][]byte // the parts in the store
+	failOnce  map[int]bool
+	puts      []int
+	request   string
+	granted   []any
+	input     map[string]any
 }
 
 func (f *fakeFiles) parts() int { return int((f.size + f.partSize - 1) / f.partSize) }
@@ -410,7 +411,12 @@ func (f *fakeFiles) serve(mux *http.ServeMux, server func() string) {
 			}
 			reply(map[string]any{"projectFileUploadClaim": map[string]any{"upload": map[string]any{"requestId": f.request, "parts": parts}}})
 		case strings.Contains(request.Query, "on ProjectFile"):
-			reply(map[string]any{"node": map[string]any{"status": f.status()}})
+			if f.nilStatus > 0 {
+				f.nilStatus--
+				reply(map[string]any{"node": map[string]any{"id": "file-1", "status": nil}})
+				return
+			}
+			reply(map[string]any{"node": map[string]any{"id": "file-1", "status": f.status()}})
 		default:
 			f.t.Errorf("unexpected query %s", request.Query)
 		}
@@ -425,7 +431,7 @@ func TestFilesUploadResumes(t *testing.T) {
 	content := []byte("0123456789abcdefghij")
 	local := filepath.Join(t.TempDir(), "shops.sql.gz")
 	os.WriteFile(local, content, 0o600)
-	files := &fakeFiles{t: t, partSize: 6, size: int64(len(content)), phase: "Uploading",
+	files := &fakeFiles{t: t, partSize: 6, size: int64(len(content)), phase: "Uploading", nilStatus: 2,
 		// Part 1 is listed; part 2 reached the store after the last grant of a broken run.
 		listed: []int{1}, stored: map[int][]byte{1: content[:6], 2: content[6:12]}, failOnce: map[int]bool{4: true}}
 	mux := http.NewServeMux()

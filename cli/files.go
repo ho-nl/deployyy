@@ -327,10 +327,14 @@ type uploadState struct {
 
 func readUpload(ctx context.Context, id string) (uploadState, error) {
 	read, err := query[struct {
-		Node *struct{ Status *uploadState }
+		Node *struct {
+			ID     string
+			Status *uploadState
+		}
 	}](ctx, `query ($id: ID!) {
   node(id: $id) {
     ... on ProjectFile {
+      id
       status {
         phase
         summary
@@ -345,8 +349,11 @@ func readUpload(ctx context.Context, id string) (uploadState, error) {
 	if err != nil {
 		return uploadState{}, err
 	}
-	if read.Node == nil || read.Node.Status == nil {
+	if read.Node == nil || read.Node.ID == "" {
 		return uploadState{}, errors.New("The file is gone")
+	}
+	if read.Node.Status == nil {
+		return uploadState{}, nil
 	}
 	if read.Node.Status.Phase == "Failed" {
 		return uploadState{}, fmt.Errorf("The upload failed: %s", read.Node.Status.Summary)
